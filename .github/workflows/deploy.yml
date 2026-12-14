@@ -1,0 +1,77 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy main to server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.2
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          REPOSITORY: https://github.com/peahpeot/gym-system.git
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          fingerprint: ${{ secrets.SERVER_FINGERPRINT }}
+          envs: DEPLOY_PATH,REPOSITORY
+          script: |
+            set -eu
+
+            if [ -z "${DEPLOY_PATH:-}" ]; then
+              echo "DEPLOY_PATH secret is required."
+              exit 1
+            fi
+
+            case "$DEPLOY_PATH" in
+              /*) ;;
+              *)
+                echo "DEPLOY_PATH must be an absolute path."
+                exit 1
+                ;;
+            esac
+
+            mkdir -p "$DEPLOY_PATH"
+
+            if [ -d "$DEPLOY_PATH/.git" ]; then
+              echo "Updating existing Git checkout..."
+              git -C "$DEPLOY_PATH" fetch --prune origin main
+              git -C "$DEPLOY_PATH" checkout main
+              git -C "$DEPLOY_PATH" reset --hard origin/main
+            elif [ -z "$(find "$DEPLOY_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+              echo "Cloning repository into empty deployment directory..."
+              git clone --branch main --depth 1 "$REPOSITORY" "$DEPLOY_PATH"
+            else
+              echo "Deployment directory is not empty and is not a Git checkout."
+              echo "For safety, no files were overwritten. Back up/migrate the existing site first."
+              exit 1
+            fi
+
+            cd "$DEPLOY_PATH"
+
+            if [ -f composer.json ]; then
+              if [ -f composer.lock ]; then
+                composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+              else
+                echo "composer.lock is missing; refusing a non-reproducible production install."
+                exit 1
+              fi
+            fi
+
+            echo "Deployment completed for commit:"
+            git rev-parse --short HEAD
