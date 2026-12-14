@@ -1,0 +1,304 @@
+<?php
+session_start();
+
+if (!isset($_SESSION['user_id'])) {
+    header("Location: login.php");
+    exit();
+}
+
+include("connection.php");
+
+// Admin authorization and CSRF protection
+if (strtolower(trim($_SESSION['role'] ?? '')) !== 'admin') {
+    http_response_code(403);
+    exit('Access denied.');
+}
+require_once __DIR__ . '/subscription_status.php';
+refreshSubscriptionStatuses($conn);
+$today = date('Y-m-d');
+
+$_SESSION['members_csrf'] ??= bin2hex(random_bytes(32));
+$csrf = $_SESSION['members_csrf'];
+
+// DELETE MEMBER (POST only)
+if (isset($_POST['delete_member'])) {
+    try {
+        if (!hash_equals($csrf, (string) ($_POST['csrf'] ?? ''))) {
+            throw new RuntimeException('Invalid request. Please refresh the page.');
+        }
+        $id = filter_var($_POST['delete_member'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!$id)
+            throw new RuntimeException('Invalid member ID.');
+        // Preserve linked login accounts and historical records.
+        $stmt = $conn->prepare('SELECT user_id FROM members WHERE id = ?');
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        $member = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$member)
+            throw new RuntimeException('Member not found.');
+        if (!empty($member['user_id']))
+            throw new RuntimeException('This member has a linked login account and cannot be deleted here.');
+        foreach (['subscriptions', 'payments', 'attendance', 'payment_requests', 'stripe_payments', 'subscription_requests', 'reminders', 'student_verifications', 'equipment_reports'] as $table) {
+            $stmt = $conn->prepare("SELECT 1 FROM `$table` WHERE member_id = ? LIMIT 1");
+            $stmt->bind_param('i', $id);
+            $stmt->execute();
+            $stmt->store_result();
+            $exists = $stmt->num_rows > 0;
+            $stmt->close();
+            if ($exists)
+                throw new RuntimeException('This member has related records and cannot be deleted.');
+        }
+        $stmt = $conn->prepare('DELETE FROM members WHERE id = ? AND user_id IS NULL');
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        if ($stmt->affected_rows !== 1)
+            throw new RuntimeException('Member could not be deleted.');
+        $stmt->close();
+        $_SESSION['member_delete_success'] = 'Member deleted successfully.';
+    } catch (Throwable $e) {
+        error_log('Delete member: ' . $e->getMessage());
+        $_SESSION['member_delete_error'] = get_class($e) === RuntimeException::class ? $e->getMessage() : 'Unable to delete member. Please try again.';
+    }
+    header('Location: members.php');
+    exit();
+}
+$deleteError = $_SESSION['member_delete_error'] ?? '';
+$deleteSuccess = $_SESSION['member_delete_success'] ?? '';
+unset($_SESSION['member_delete_error'], $_SESSION['member_delete_success']);
+
+// ADD MEMBER
+$error = '';
+$success = $_SESSION['member_add_success'] ?? '';
+unset($_SESSION['member_add_success']);
+$name = $nric = $gender = $phone = $email = '';
+
+if (isset($_POST['add'])) {
+    $name = trim($_POST['fullname'] ?? '');
+    $nric = trim($_POST['nric'] ?? '');
+    $gender = trim($_POST['gender'] ?? '');
+    $phone = trim($_POST['phone'] ?? '');
+    $email = strtolower(trim($_POST['email'] ?? ''));
+
+    if (!hash_equals($csrf, (string) ($_POST['csrf'] ?? ''))) {
+        $error = 'Invalid request. Please refresh the page.';
+    } elseif ($name === '' || strlen($name) > 100) {
+        $error = 'Please enter a valid full name (maximum 100 bytes).';
+    } elseif (!preg_match('/^[0-9]{12}$/D', $nric)) {
+        $error = 'NRIC must contain exactly 12 digits.';
+    } elseif (!in_array($gender, ['Male', 'Female'], true)) {
+        $error = 'Please select a valid gender.';
+    } elseif (!preg_match('/^(?:01[0-9]{8,9}|\+601[0-9]{8,9})$/D', $phone)) {
+        $error = 'Please enter a valid Malaysian mobile number without spaces or dashes.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) {
+        $error = 'Please enter a valid email address.';
+    } else {
+        $inTransaction = false;
+        try {
+            $conn->begin_transaction();
+            $inTransaction = true;
+            foreach (['members', 'users'] as $table) {
+                $stmt = $conn->prepare("SELECT id FROM $table WHERE email = ? OR nric = ? LIMIT 1");
+                $stmt->bind_param('ss', $email, $nric);
+                $stmt->execute();
+                $stmt->store_result();
+                $duplicate = $stmt->num_rows > 0;
+                $stmt->close();
+                if ($duplicate) {
+                    $error = 'Email or NRIC is already registered.';
+                    break;
+                }
+            }
+            if ($error === '') {
+                $stmt = $conn->prepare("INSERT INTO members (fullname, nric, gender, phone, email, membership_category) VALUES (?, ?, ?, ?, ?, 'General')");
+                $stmt->bind_param('sssss', $name, $nric, $gender, $phone, $email);
+                $stmt->execute();
+                $memberId = $conn->insert_id;
+                $stmt->close();
+                $memberCode = 'UPG' . str_pad((string) $memberId, 3, '0', STR_PAD_LEFT);
+                $stmt = $conn->prepare('UPDATE members SET member_code = ? WHERE id = ?');
+                $stmt->bind_param('si', $memberCode, $memberId);
+                $stmt->execute();
+                $stmt->close();
+                $conn->commit();
+                $inTransaction = false;
+                $_SESSION['member_add_success'] = 'Member added successfully.';
+                header('Location: members.php');
+                exit();
+            }
+            $conn->rollback();
+            $inTransaction = false;
+        } catch (Throwable $e) {
+            if ($inTransaction)
+                $conn->rollback();
+            error_log('Add member: ' . $e->getMessage());
+            $error = 'Unable to add member. Please try again.';
+        }
+    }
+}
+?>
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Unique Plus Gym - Member Management</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet">
+
+    <link rel="stylesheet" href="assets/css/admin.css">
+</head>
+
+<body class="admin-members-page">
+
+    <?php require_once __DIR__ . '/components/admin_sidebar.php'; ?>
+
+    <main class="main">
+        <?php $pageTitle = 'Member Management'; require_once __DIR__ . '/components/admin_header.php'; ?>
+<?php if (!empty($error)): ?>
+            <div class="notice"><?php echo htmlspecialchars($error); ?></div>
+        <?php endif; ?>
+
+        <section class="card">
+            <h3>Add Member</h3>
+            <p style="margin-top:-8px; color:#555; font-size:14px;">New members are registered as General. Student
+                pricing is available only after admin verification and approval.</p>
+
+            <form method="POST" class="member-form" id="addMemberForm">
+                <input type="hidden" name="csrf" value="<?php echo htmlspecialchars($csrf); ?>">
+                <input type="hidden" name="add" value="1">
+                <input type="text" name="fullname" placeholder="Full Name" maxlength="100"
+                    value="<?php echo htmlspecialchars($name, ENT_QUOTES); ?>" required>
+                <input type="text" name="nric" placeholder="NRIC (12 digits)" inputmode="numeric" maxlength="12"
+                    pattern="[0-9]{12}" title="Enter exactly 12 digits"
+                    value="<?php echo htmlspecialchars($nric, ENT_QUOTES); ?>" required>
+
+                <select name="gender" required>
+                    <option value="">Select Gender</option>
+                    <option value="Male" <?php echo $gender === 'Male' ? 'selected' : ''; ?>>Male</option>
+                    <option value="Female" <?php echo $gender === 'Female' ? 'selected' : ''; ?>>Female</option>
+                </select>
+
+                <input type="text" name="phone" placeholder="Phone Number (e.g., 0123456789)" inputmode="tel"
+                    maxlength="13" pattern="(01[0-9]{8,9}|[+]601[0-9]{8,9})"
+                    title="Enter a Malaysian mobile number without spaces or dashes"
+                    value="<?php echo htmlspecialchars($phone, ENT_QUOTES); ?>" required>
+                <input type="email" name="email" placeholder="Email Address" maxlength="100"
+                    value="<?php echo htmlspecialchars($email, ENT_QUOTES); ?>" required>
+
+                <div class="btn-container">
+                    <button type="submit" class="btn-submit">Add Member</button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card">
+            <div class="list-header-wrapper">
+                <h3>Member List</h3>
+
+                <div class="search-wrapper">
+                    <input type="text" id="memberSearchInput" class="search-input-field" placeholder="Search members..."
+                        oninput="liveSearchMembers()">
+                </div>
+            </div>
+
+            <div class="table-wrap">
+                <table id="memberTable">
+                    <thead>
+                        <tr>
+                            <th>Member Code</th>
+                            <th>Name</th>
+                            <th>NRIC</th>
+                            <th>Gender</th>
+                            <th>Phone</th>
+                            <th>Email</th>
+                            <th>Membership Category</th>
+                            <th>Current Plan</th>
+                            <th>Membership Status</th>
+                            <th>Expiry Date</th>
+                            <th>Upcoming Subscription</th>
+                            <th style="text-align:center;">Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        <?php
+                        $listStmt = $conn->prepare("SELECT m.*, s.plan_type AS current_plan, s.status AS current_status,
+                            s.end_date AS current_end, u.plan_type AS upcoming_plan, u.start_date AS upcoming_start,
+                            EXISTS (SELECT 1 FROM subscription_requests r JOIN payments p ON p.id = r.payment_id
+                                AND p.member_id = m.id AND p.subscription_id = u.id
+                                AND p.plan_type = u.plan_type AND p.amount = r.amount AND p.payment_type = 'Member'
+                                WHERE r.member_id = m.id AND r.new_subscription_id = u.id
+                                AND r.requested_plan = u.plan_type AND r.status = 'Scheduled') AS upcoming_paid
+                            FROM members m
+                            LEFT JOIN subscriptions s ON s.id = (SELECT x.id FROM subscriptions x
+                                WHERE x.member_id = m.id AND x.start_date <= ? AND x.end_date >= x.start_date
+                                AND x.status IN ('Active','Expired')
+                                ORDER BY CASE WHEN x.end_date >= ? THEN 0 ELSE 1 END, x.end_date DESC, x.id DESC LIMIT 1)
+                            LEFT JOIN subscriptions u ON u.id = (SELECT y.id FROM subscriptions y
+                                WHERE y.member_id = m.id AND y.start_date > ? AND y.end_date >= y.start_date
+                                AND y.status = 'Scheduled' ORDER BY y.start_date, y.id LIMIT 1)
+                            ORDER BY m.id DESC");
+                        $listStmt->bind_param('sss', $today, $today, $today);
+                        $listStmt->execute();
+                        $result = $listStmt->get_result();
+
+                        while ($row = mysqli_fetch_assoc($result)):
+                            ?>
+                            <tr>
+                                <td><?php echo htmlspecialchars($row['member_code'] ?? ''); ?></td>
+                                <td><?php echo htmlspecialchars($row['fullname'] ?? ''); ?></td>
+                                <td><?php echo htmlspecialchars($row['nric'] ?? ''); ?></td>
+                                <td><?php echo htmlspecialchars($row['gender'] ?? ''); ?></td>
+                                <td><?php echo htmlspecialchars($row['phone'] ?? ''); ?></td>
+                                <td><?php echo htmlspecialchars($row['email'] ?? ''); ?></td>
+                                <td><span
+                                        class="category-badge <?php echo ($row['membership_category'] ?? 'General') === 'Student' ? 'category-student' : 'category-general'; ?>"><?php echo htmlspecialchars($row['membership_category'] ?? 'General'); ?></span>
+                                </td>
+                                <td><?= htmlspecialchars($row['current_plan'] ?? 'No Plan') ?></td>
+                                <td><span class="category-badge" style="<?= ($row['current_status'] ?? '') === 'Active' ? 'background:#e3f5e8;color:#26834b' : (($row['current_status'] ?? '') === 'Expired' ? 'background:#ffdede;color:#b02a20' : 'background:#eee;color:#555') ?>"><?= htmlspecialchars($row['current_status'] ?? ($row['upcoming_plan'] ? ($row['upcoming_paid'] ? 'Scheduled' : 'Requires review') : 'No Subscription')) ?></span></td>
+                                <td><?= $row['current_end'] ? htmlspecialchars(date('d M Y', strtotime($row['current_end']))) : '—' ?></td>
+                                <td><?php if ($row['upcoming_plan']): ?>
+                                    <?= htmlspecialchars($row['upcoming_plan']) ?><br>
+                                    <small><?= htmlspecialchars(date('d M Y', strtotime($row['upcoming_start']))) ?> · <?= $row['upcoming_paid'] ? 'Paid' : 'Requires review' ?></small>
+                                    <?php else: ?>—<?php endif; ?></td>
+                                <td style="text-align:center;">
+                                    <a class="action-btn edit" href="edit_member.php?id=<?php echo (int) $row['id']; ?>">
+                                        Edit
+                                    </a>
+
+                                    <form method="POST" class="delete-member-form" style="display:inline;">
+                                        <input type="hidden" name="csrf" value="<?php echo htmlspecialchars($csrf); ?>">
+                                        <input type="hidden" name="delete_member" value="<?php echo (int) $row['id']; ?>">
+                                        <button type="submit" class="action-btn delete"
+                                            style="border:0;cursor:pointer;font-family:inherit;">Delete</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        <?php endwhile; $listStmt->close(); ?>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+    </main>
+    <script>
+        window.memberPageMessages = {
+            deleteError: <?php echo json_encode($deleteError, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>,
+            deleteSuccess: <?php echo json_encode($deleteSuccess, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>,
+            addError: <?php echo json_encode($error, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>,
+            addSuccess: <?php echo json_encode($success, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>
+        };
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="assets/js/admin.js"></script>
+
+</body>
+
+</html>
