@@ -46,34 +46,28 @@ jobs:
             esac
 
             mkdir -p "$DEPLOY_PATH"
-
-            # Trust only this deployment checkout when its owner differs from the SSH user.
             git config --global --add safe.directory "$DEPLOY_PATH"
 
-            if [ -d "$DEPLOY_PATH/.git" ]; then
-              echo "Updating existing Git checkout..."
-              git -C "$DEPLOY_PATH" fetch --prune origin main
-              git -C "$DEPLOY_PATH" checkout main
-              git -C "$DEPLOY_PATH" reset --hard origin/main
-            elif [ -z "$(find "$DEPLOY_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-              echo "Cloning repository into empty deployment directory..."
-              git clone --branch main --depth 1 "$REPOSITORY" "$DEPLOY_PATH"
+            if [ ! -d "$DEPLOY_PATH/.git" ]; then
+              if [ -z "$(find "$DEPLOY_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+                echo "Cloning repository into empty deployment directory..."
+                git clone --branch main --depth 1 "$REPOSITORY" "$DEPLOY_PATH"
+              else
+                echo "Deployment directory is not an existing Git checkout."
+                echo "For safety, refusing to overwrite files in this directory."
+                exit 1
+              fi
             else
-              echo "Deployment directory is not empty and is not a Git checkout."
-              echo "For safety, no files were overwritten. Back up/migrate the existing site first."
-              exit 1
+              echo "Updating existing Git checkout without hard-resetting local server files..."
+              git -C "$DEPLOY_PATH" fetch --prune origin main
+              git -C "$DEPLOY_PATH" merge --ff-only origin/main
             fi
 
             cd "$DEPLOY_PATH"
 
-            if [ -f composer.json ]; then
-              if [ -f composer.lock ]; then
-                composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
-              else
-                echo "composer.lock is missing; refusing a non-reproducible production install."
-                exit 1
-              fi
-            fi
+            # Keep Composer dependencies managed manually on the server until Composer
+            # is installed and a lock file is committed to the repository.
+            echo "Skipping Composer install: Composer is not installed/configured on this server."
 
             echo "Deployment completed for commit:"
             git rev-parse --short HEAD
