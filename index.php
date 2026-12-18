@@ -1,3 +1,3 @@
 <?php
-echo "Gym Subscription Management System";
-?>
+header("Location: login.php");
+exit();

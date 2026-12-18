@@ -34,9 +34,19 @@ require_once __DIR__ . '/vendor/autoload.php';
 use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\Exception as PHPMailerException;
 
-// SMTP credentials are stored outside the public htdocs directory.
+// SMTP settings: Docker supplies SMTP_* environment variables;
+// XAMPP loads the credentials file stored outside the public htdocs directory.
 $smtpConfigPath = 'C:/xampp/private/email_config.php';
-if (!is_file($smtpConfigPath)) {
+if (getenv('SMTP_HOST')) {
+    $smtpConfig = [
+        'host' => getenv('SMTP_HOST'),
+        'port' => getenv('SMTP_PORT') ?: 587,
+        'username' => getenv('SMTP_USERNAME') ?: '',
+        'password' => getenv('SMTP_PASSWORD') ?: '',
+        'from_email' => getenv('SMTP_FROM_EMAIL') ?: '',
+        'from_name' => getenv('SMTP_FROM_NAME') ?: 'Unique Plus Gym',
+    ];
+} elseif (!is_file($smtpConfigPath)) {
     error_log('Email configuration file not found: ' . $smtpConfigPath);
     $smtpConfig = null;
 } else {
