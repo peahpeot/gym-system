@@ -128,6 +128,14 @@ body {
 .overlay { position: fixed; inset: 0; z-index: 1500; display: none; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); }
 .overlay.active { display: block; }
 
+/* Centered page content, matching the member_subscription.php container. */
+.main-content {
+    width: 100%;
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 30px 24px 45px;
+}
+
 @media (max-width: 768px) {
     .top-header { height: 75px; padding: 0 22px; }
     .logo-title { font-size: 18px; }
@@ -135,4 +143,5 @@ body {
 }
 @media (max-width: 600px) {
     .sidebar { width: 300px; left: -320px; }
+    .main-content { padding: 23px 15px 45px; }
 }
