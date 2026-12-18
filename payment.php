@@ -664,11 +664,11 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
         <div class="card">
             <h3>Add Payment (Member Only)</h3>
             <?php if ($payment_error !== ''): ?>
-                <p style="background:#ffe3e3;color:#9d1e1e;padding:12px;border-radius:8px;width:100%;font-weight:700;">
+                <p class="payment-notice" style="background:#ffe3e3;color:#9d1e1e;padding:12px;border-radius:8px;width:100%;font-weight:700;">
                     <?= htmlspecialchars($payment_error) ?>
                 </p>
             <?php elseif ($payment_flash === 'Payment recorded successfully.'): ?>
-                <p style="background:#d4edda;color:#155724;padding:12px;border-radius:8px;width:100%;font-weight:700;">
+                <p class="payment-notice" style="background:#d4edda;color:#155724;padding:12px;border-radius:8px;width:100%;font-weight:700;">
                     Payment recorded successfully.
                 </p>
             <?php endif; ?>

@@ -1461,6 +1461,8 @@ body.admin-payment-page .card::after {
     background: radial-gradient(circle,rgba(201,154,36,.10),transparent 70%); pointer-events: none;
 }
 body.admin-payment-page .card h3 { margin: 0 0 20px; font-size: 20px; font-weight: 800; letter-spacing: -.2px; }
+/* Add Payment success/error messages: override the dashboard-sized .card p text. */
+body.admin-payment-page .card p.payment-notice { font-size: 14px; letter-spacing: 0; line-height: 1.5; margin: 0 0 15px; }
 body.admin-payment-page #paymentForm {
     display:flex; flex-direction:column; gap:15px; align-items:center;
 }
