@@ -244,8 +244,8 @@ try {
             'duration_months' => (string) $duration_months,
             'payment_type' => $purpose,
         ],
-        'success_url' => 'http://localhost/gym-system/stripe_success.php?session_id={CHECKOUT_SESSION_ID}',
-        'cancel_url' => 'http://localhost/gym-system/member_payment.php?stripe=cancel' . ($change_id !== null ? '&subscription_request_id=' . $change_id : ''),
+        'success_url' => 'https://uniqueplusgym.my/stripe_success.php?session_id={CHECKOUT_SESSION_ID}',
+        'cancel_url' => 'https://uniqueplusgym.my/member_payment.php?stripe=cancel' . ($change_id !== null ? '&subscription_request_id=' . $change_id : ''),
     ]);
 
     $stmt = $conn->prepare("INSERT INTO stripe_payments (member_id,subscription_id,plan_type,amount,stripe_session_id,subscription_request_id,status) VALUES (?,?,?,?,?,?,'Pending')");
