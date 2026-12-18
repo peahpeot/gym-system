@@ -91,9 +91,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['apply_student'])) {
                 $error_message = 'Only JPG, PNG, WEBP or PDF files up to 5 MB are allowed.';
             } else {
                 // Same protected directory used by view_student_proof.php.
-                // For C:\xampp\htdocs\gym-system this resolves to C:\xampp\private_uploads\student_ids.
-                $directory = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'private_uploads'
-                    . DIRECTORY_SEPARATOR . 'student_ids';
+                // Docker sets PRIVATE_UPLOADS_DIR to the mounted volume (/private_uploads).
+                // For C:\xampp\htdocs\gym-system the fallback resolves to C:\xampp\private_uploads\student_ids.
+                $base = getenv('PRIVATE_UPLOADS_DIR') ?: dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'private_uploads';
+                $directory = $base . DIRECTORY_SEPARATOR . 'student_ids';
                 if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
                     $error_message = 'Unable to prepare the private upload directory.';
                 } else {

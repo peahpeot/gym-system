@@ -38,7 +38,9 @@ if ($filename === '' || basename($filename) !== $filename || str_contains($filen
     http_response_code(400);
     exit('Invalid proof file.');
 }
-$directory = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'private_uploads' . DIRECTORY_SEPARATOR . 'student_ids';
+// Docker sets PRIVATE_UPLOADS_DIR to the mounted volume; XAMPP uses C:\xampp\private_uploads.
+$base = getenv('PRIVATE_UPLOADS_DIR') ?: dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'private_uploads';
+$directory = $base . DIRECTORY_SEPARATOR . 'student_ids';
 $root = realpath($directory);
 $file = realpath($directory . DIRECTORY_SEPARATOR . $filename);
 if ($root === false || $file === false || dirname($file) !== $root || !is_file($file) || !is_readable($file)) {
