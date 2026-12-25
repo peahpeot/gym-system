@@ -3384,3 +3384,83 @@ body.admin-exercise-page .form-actions .btn.cancel:focus-visible {
     outline: 2px solid #e0b84f;
     outline-offset: 3px;
 }
+
+/* =========================================================
+   SHARED ADMIN PAGINATION (10 records per page)
+   Used by components/admin_pagination.php and assets/js/admin-pagination.js
+   ========================================================= */
+.admin-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 16px;
+    font-family: 'Urbanist', sans-serif;
+}
+.admin-pagination[hidden] { display: none; }
+.admin-pagination .admin-pagination-info {
+    color: #625f58;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+.admin-pagination .admin-pagination-info strong { color: #171717; font-weight: 800; }
+.admin-pagination .admin-pagination-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.admin-pagination .admin-page-btn {
+    min-width: 36px;
+    height: 36px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(201,154,36,.35);
+    border-radius: 8px;
+    background: #f8f7f3;
+    color: #171717;
+    font-family: 'Urbanist', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: 0;
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: none;
+    transition: background .2s, border-color .2s, color .2s;
+}
+.admin-pagination .admin-page-btn:hover {
+    background: #f4ebd5;
+    border-color: #c99a24;
+    color: #76550b;
+}
+.admin-pagination .admin-page-btn.is-active {
+    background: linear-gradient(135deg,#d5aa3d,#a9780b);
+    border-color: #a9780b;
+    color: #17130a;
+    cursor: default;
+}
+.admin-pagination .admin-page-btn.is-disabled,
+.admin-pagination .admin-page-btn:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+.admin-pagination .admin-page-btn:focus-visible {
+    outline: 2px solid #e0b84f;
+    outline-offset: 2px;
+}
+.admin-pagination .admin-page-ellipsis {
+    padding: 0 4px;
+    color: #77736b;
+    font-weight: 700;
+}
+@media (max-width: 600px) {
+    .admin-pagination { justify-content: center; }
+    .admin-pagination .admin-pagination-info { width: 100%; text-align: center; }
+}

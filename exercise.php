@@ -523,7 +523,7 @@ if (!$result) {
             </div>
 
             <div class="table-wrap">
-                <table>
+                <table id="exerciseListTable" data-admin-paginate data-pagination-label="Exercise list pages">
                     <thead>
                         <tr>
                             <th>Image</th>
@@ -604,15 +604,18 @@ if (!$result) {
 
     </main>
 
+    <script src="assets/js/admin-pagination.js"></script>
     <script>
         function filterExerciseRows() {
             const keyword = document.getElementById('searchExercise').value.toLowerCase();
             const rows = document.querySelectorAll('#exerciseTable tr');
 
+            // Mark the match (textContent also covers rows on other pages); pagination
+            // then shows 10 matching rows per page.
             rows.forEach(function (row) {
-                row.style.display =
-                    row.innerText.toLowerCase().includes(keyword) ? '' : 'none';
+                row.dataset.match = row.textContent.toLowerCase().includes(keyword) ? '1' : '0';
             });
+            window.AdminPagination?.refresh('#exerciseListTable', { reset: true });
         }
 
         const theme = { background: '#1e1e1e', color: '#ffffff', confirmButtonColor: '#b8860b', cancelButtonColor: '#555555' };

@@ -18,6 +18,7 @@ date_default_timezone_set("Asia/Kuala_Lumpur");
 
 // Centralized subscription lifecycle (outside any existing transaction).
 require_once __DIR__ . '/subscription_status.php';
+require_once __DIR__ . '/components/admin_pagination.php';
 refreshSubscriptionStatuses($conn);
 
 // Subscription plans are managed in subscription_plans.
@@ -307,7 +308,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
         <?php endif; ?>
         <?php $pageTitle = 'Subscription Management'; require_once __DIR__ . '/components/admin_header.php'; ?>
 
-        <div class="card">
+        <div class="card" id="subscription-plans">
             <h3>Subscription Plan Management</h3>
             <div class="plan-management-grid">
                 <div class="plan-form-card">
@@ -346,10 +347,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                         </thead>
                         <tbody>
                         <?php
+                        $planPagination = adminPagination(
+                            (int) $conn->query('SELECT COUNT(*) AS total FROM subscription_plans')->fetch_assoc()['total'],
+                            'plan_page'
+                        );
                         $planResult = $conn->query('SELECT p.*,
                             EXISTS(SELECT 1 FROM subscriptions s WHERE s.plan_id=p.id) AS has_subscriptions,
                             EXISTS(SELECT 1 FROM subscription_requests r WHERE r.plan_id=p.id) AS has_requests
-                            FROM subscription_plans p ORDER BY p.id ASC');
+                            FROM subscription_plans p ORDER BY p.id ASC
+                            LIMIT ' . $planPagination['per_page'] . ' OFFSET ' . $planPagination['offset']);
                         if ($planResult->num_rows === 0):
                         ?>
                             <tr><td colspan="6" style="text-align:center;color:#666;">No subscription plans found.</td></tr>
@@ -382,11 +388,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                         <?php endwhile; endif; ?>
                         </tbody>
                     </table>
+                    <?= adminPaginationLinks($planPagination, 'subscription-plans', 'Subscription plan pages') ?>
                 </div>
             </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="plan-change-requests">
             <h3>Plan Change Requests</h3>
             <table>
                 <thead>
@@ -402,11 +409,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                 </thead>
                 <tbody>
                     <?php
-                    $req_sql = "SELECT r.*, m.fullname, m.member_code 
-                        FROM subscription_requests r 
-                        JOIN members m ON r.member_id = m.id 
-                        WHERE r.status IN ('Pending','Awaiting Payment','Payment Pending','Scheduled','Completed','Rejected','Approved')
-                        ORDER BY r.id DESC";
+                    $req_from = "FROM subscription_requests r
+                        JOIN members m ON r.member_id = m.id
+                        WHERE r.status IN ('Pending','Awaiting Payment','Payment Pending','Scheduled','Completed','Rejected','Approved')";
+                    $reqPagination = adminPagination(
+                        (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total $req_from"))['total'],
+                        'request_page'
+                    );
+                    $req_sql = "SELECT r.*, m.fullname, m.member_code
+                        $req_from
+                        ORDER BY r.id DESC
+                        LIMIT {$reqPagination['per_page']} OFFSET {$reqPagination['offset']}";
                     $req_res = mysqli_query($conn, $req_sql);
 
                     if (mysqli_num_rows($req_res) == 0) {
@@ -460,6 +473,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                     <?php } ?>
                 </tbody>
             </table>
+            <?= adminPaginationLinks($reqPagination, 'plan-change-requests', 'Plan change request pages') ?>
         </div>
 
         <div class="card">
@@ -577,7 +591,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                 </div>
             </div>
 
-            <table id="subscriptionTable">
+            <table id="subscriptionTable" data-admin-paginate data-pagination-label="Subscription list pages">
                 <thead>
                     <tr>
                         <th>Member ID</th>
@@ -641,6 +655,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
 
     </main>
 
+    <script src="assets/js/admin-pagination.js"></script>
     <script>
         // Plan prices and durations are loaded from subscription_plans.
         function calculateSubscription() {
@@ -688,12 +703,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                     }
                 }
 
-                if (matchFound) {
-                    tr[i].style.display = "";
-                } else {
-                    tr[i].style.display = "none";
-                }
+                // Mark the match; pagination then shows 10 matching rows per page.
+                tr[i].dataset.match = matchFound ? '1' : '0';
             }
+            window.AdminPagination?.refresh('#subscriptionTable', { reset: true });
         }
 
         // Confirmation and notification (native fallback if CDN is unavailable).

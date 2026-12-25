@@ -226,7 +226,7 @@ $recent_customers = array_slice($recent_customers,0,20);
             </div>
         </div>
 
-        <table class="members-table" id="membersTable">
+        <table class="members-table" id="membersTable" data-admin-paginate data-pagination-label="Recent customer pages">
             <thead>
                 <tr>
                     <th>ID / Type</th>
@@ -266,6 +266,7 @@ window.adminDashboardData = {
     currentMonth: <?php echo (int)date('n'); ?>
 };
 </script>
+<script src="assets/js/admin-pagination.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script src="assets/js/admin.js"></script>
 

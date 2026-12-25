@@ -10,6 +10,7 @@ if (!in_array(strtolower(trim($_SESSION['role'] ?? '')), ['admin', 'owner'], tru
 }
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 include('connection.php');
+require_once __DIR__ . '/components/admin_pagination.php';
 $_SESSION['equipment_csrf'] ??= bin2hex(random_bytes(32));
 $upload_dir = 'gym_photo/equipment/';
 $edit_data = null;
@@ -160,7 +161,18 @@ if (isset($_GET['edit'])) {
         $edit_data = $stmt->get_result()->fetch_assoc();
     }
 }
+// Equipment list: 10 per page.
+$equipment_pagination = adminPagination(
+    (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total FROM equipment"))['total'],
+    'eq_page'
+);
+$report_pagination = adminPagination(0, 'report_page');
 try {
+    // Damage reports: 10 per page (id breaks ties so pages never overlap).
+    $report_pagination = adminPagination(
+        (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total FROM equipment_reports"))['total'],
+        'report_page'
+    );
     $damage_reports = mysqli_query($conn, "
     SELECT er.id, er.issue_type, er.description, er.status, er.reported_at,
            e.equipment_name, e.equipment_code,
@@ -168,7 +180,8 @@ try {
     FROM equipment_reports er
     LEFT JOIN equipment e ON e.id = er.equipment_id
     LEFT JOIN members m ON m.id = er.member_id
-    ORDER BY FIELD(er.status, 'Pending', 'In Progress', 'Resolved', 'Rejected'), er.reported_at DESC
+    ORDER BY FIELD(er.status, 'Pending', 'In Progress', 'Resolved', 'Rejected'), er.reported_at DESC, er.id DESC
+    LIMIT {$report_pagination['per_page']} OFFSET {$report_pagination['offset']}
 ");
     $damage_report_error = $damage_reports ? '' : 'Unable to load damage reports. Check the equipment_reports table structure.';
 
@@ -537,7 +550,7 @@ try {
          EQUIPMENT LIST
          ================================================= -->
 
-        <div class="card">
+        <div class="card" id="equipment-list">
 
             <h3>
                 Equipment List
@@ -597,7 +610,8 @@ try {
                         $result = mysqli_query(
                             $conn,
                             "SELECT * FROM equipment
-                     ORDER BY id DESC"
+                     ORDER BY id DESC
+                     LIMIT {$equipment_pagination['per_page']} OFFSET {$equipment_pagination['offset']}"
                         );
 
 
@@ -875,6 +889,8 @@ try {
 
             </div>
 
+            <?= adminPaginationLinks($equipment_pagination, 'equipment-list', 'Equipment list pages') ?>
+
         </div>
 
 
@@ -962,6 +978,7 @@ try {
                         </tbody>
                     </table>
                 </div>
+                <?= adminPaginationLinks($report_pagination, 'damage-reports', 'Damage report pages') ?>
             <?php endif; ?>
         </div>
 

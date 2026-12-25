@@ -8,6 +8,20 @@ if (!isset($_SESSION['user_id'])) {
 }
 
 include("connection.php");
+require_once __DIR__ . '/components/admin_pagination.php';
+
+/** Today's attendance count, used by both the page and the live refresh (10 records per page). */
+function todayAttendancePagination(mysqli $conn, string $today): array
+{
+    $countStmt = $conn->prepare(
+        "SELECT COUNT(*) AS total FROM attendance a INNER JOIN members m ON m.id = a.member_id WHERE a.check_date = ?"
+    );
+    $countStmt->bind_param('s', $today);
+    $countStmt->execute();
+    $total = (int) $countStmt->get_result()->fetch_assoc()['total'];
+    $countStmt->close();
+    return adminPagination($total, 'att_page');
+}
 
 // Live attendance data for the Admin page (polled by the browser).
 if (isset($_GET['ajax']) && $_GET['ajax'] === 'attendance') {
@@ -62,15 +76,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'attendance') {
     }
 
     $records = [];
+    $attendancePagination = todayAttendancePagination($conn, $today);
     $recordsStmt = $conn->prepare(
         "SELECT a.id, a.check_date, a.check_time, a.status, m.fullname, m.member_code
          FROM attendance a
          INNER JOIN members m ON m.id = a.member_id
          WHERE a.check_date = ?
          ORDER BY a.id DESC
-         LIMIT 100"
+         LIMIT ? OFFSET ?"
     );
-    $recordsStmt->bind_param('s', $today);
+    $recordsStmt->bind_param('sii', $today, $attendancePagination['per_page'], $attendancePagination['offset']);
     $recordsStmt->execute();
     $recordsResult = $recordsStmt->get_result();
     while ($record = $recordsResult->fetch_assoc()) {
@@ -91,7 +106,14 @@ if (isset($_GET['ajax']) && $_GET['ajax'] === 'attendance') {
             'fullname' => $latest['fullname'],
             'status' => $latestMemberStatus
         ] : null,
-        'records' => $records
+        'newest_id' => $latest ? (int) $latest['id'] : null,
+        'records' => $records,
+        'pagination' => [
+            'page' => $attendancePagination['page'],
+            'pages' => $attendancePagination['pages'],
+            'total' => $attendancePagination['total'],
+            'per_page' => $attendancePagination['per_page']
+        ]
     ], JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
@@ -205,7 +227,7 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
             <?php } ?>
         </div>
 
-        <div class="card">
+        <div class="card" id="attendance-today">
             <h3>Attendance Record (Today)</h3>
 
             <div class="table-responsive">
@@ -221,14 +243,18 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
                     </thead>
                     <tbody id="attendanceTableBody">
                         <?php
-                        // Tarik data kehadiran hari ini daripada database
+                        // Tarik data kehadiran hari ini daripada database (10 rekod setiap halaman)
                         $today_date = date('Y-m-d');
-                        $attendance_query = "SELECT a.*, m.fullname, m.member_code 
-                                         FROM attendance a 
-                                         JOIN members m ON a.member_id = m.id 
-                                         WHERE a.check_date = '$today_date' 
-                                         ORDER BY a.id DESC";
-                        $attendance_result = mysqli_query($conn, $attendance_query);
+                        $attendancePagination = todayAttendancePagination($conn, $today_date);
+                        $attendanceStmt = $conn->prepare("SELECT a.*, m.fullname, m.member_code
+                                         FROM attendance a
+                                         JOIN members m ON a.member_id = m.id
+                                         WHERE a.check_date = ?
+                                         ORDER BY a.id DESC
+                                         LIMIT ? OFFSET ?");
+                        $attendanceStmt->bind_param('sii', $today_date, $attendancePagination['per_page'], $attendancePagination['offset']);
+                        $attendanceStmt->execute();
+                        $attendance_result = $attendanceStmt->get_result();
 
                         if (mysqli_num_rows($attendance_result) > 0) {
                             while ($row = mysqli_fetch_assoc($attendance_result)) {
@@ -237,8 +263,8 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
                                 $display_date = date("d/m/Y", strtotime($row['check_date']));
                                 ?>
                                 <tr>
-                                    <td><?php echo $row['member_code']; ?></td>
-                                    <td><?php echo $row['fullname']; ?></td>
+                                    <td><?php echo htmlspecialchars((string) $row['member_code'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td><?php echo htmlspecialchars((string) $row['fullname'], ENT_QUOTES, 'UTF-8'); ?></td>
                                     <td><?php echo $display_date; ?></td>
                                     <td><?php echo $display_time; ?></td>
                                     <td style="color: green; font-weight: 700;">Present</td>
@@ -248,20 +274,39 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
                         } else {
                             echo "<tr><td colspan='5' style='text-align:center; color:#555;'>No attendance recorded for today yet.</td></tr>";
                         }
+                        $attendanceStmt->close();
                         ?>
                     </tbody>
                 </table>
             </div>
+            <div id="attendancePagination"><?= adminPaginationLinks($attendancePagination, 'attendance-today', 'Attendance pages') ?></div>
         </div>
 
     </div>
 
+    <script src="assets/js/admin-pagination.js"></script>
     <script>
         // Refresh the latest scanned member and today's attendance without reloading the page.
         const latestMemberName = document.getElementById('latestMemberName');
         const latestMemberStatus = document.getElementById('latestMemberStatus');
         const attendanceTableBody = document.getElementById('attendanceTableBody');
+        const attendancePagination = document.getElementById('attendancePagination');
         let lastDisplayedAttendanceId = null;
+        // The live refresh keeps the page the admin is viewing (10 records per page).
+        let attendancePage = <?= (int) $attendancePagination['page'] ?>;
+
+        function renderAttendancePagination(state) {
+            if (!window.AdminPagination) return;
+            const nav = document.createElement('nav');
+            nav.setAttribute('aria-label', 'Attendance pages');
+            attendancePagination.replaceChildren(nav);
+            AdminPagination.render(nav, {
+                page: state.page, pages: state.pages, total: state.total, perPage: state.per_page
+            }, page => {
+                attendancePage = page;
+                refreshAttendance();
+            });
+        }
 
         function addCell(row, value) {
             const cell = document.createElement('td');
@@ -272,7 +317,7 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
 
         async function refreshAttendance() {
             try {
-                const response = await fetch('qr_checkin.php?ajax=attendance&_=' + Date.now(), {
+                const response = await fetch('qr_checkin.php?ajax=attendance&att_page=' + attendancePage + '&_=' + Date.now(), {
                     method: 'GET',
                     cache: 'no-store',
                     headers: { 'Accept': 'application/json' }
@@ -314,7 +359,8 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
                             statusCell.style.fontWeight = '700';
                             attendanceTableBody.appendChild(row);
                         });
-                        const newestId = data.records[0].id;
+                        // records[0] is only the newest on page 1, so use the server's newest ID.
+                        const newestId = data.newest_id ?? data.records[0].id;
                         if (lastDisplayedAttendanceId !== null && newestId > lastDisplayedAttendanceId) {
                             // A new check-in has arrived since the previous refresh.
                             latestMemberName.style.transition = 'color .2s ease';
@@ -323,6 +369,10 @@ if (isset($_POST['scan_code']) && !empty($_POST['member_code'])) {
                         }
                         lastDisplayedAttendanceId = newestId;
                     }
+                }
+                if (data.pagination) {
+                    attendancePage = data.pagination.page;
+                    renderAttendancePagination(data.pagination);
                 }
             } catch (error) {
                 // Keep the page usable if a brief network interruption occurs.

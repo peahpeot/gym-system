@@ -12,6 +12,7 @@ if (!in_array(strtolower($_SESSION['role'] ?? ''), ['admin', 'owner'], true)) {
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 include("connection.php");
+require_once __DIR__ . '/components/admin_pagination.php';
 
 // Use Malaysia local date for new payments.
 date_default_timezone_set('Asia/Kuala_Lumpur');
@@ -628,12 +629,16 @@ while ($option = mysqli_fetch_assoc($option_query)) {
     $subscription_options[] = $option;
 }
 
-// Pending first, followed by previously reviewed requests.
+// Pending first, followed by previously reviewed requests (10 per page).
+$request_total = (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total
+    FROM payment_requests pr
+    JOIN members m ON m.id = pr.member_id"))['total'];
+$request_pagination = adminPagination($request_total, 'request_page');
 $request_result = mysqli_query($conn, "SELECT pr.*, m.fullname, m.member_code
     FROM payment_requests pr
     JOIN members m ON m.id = pr.member_id
     ORDER BY CASE WHEN pr.status = 'Pending' THEN 0 ELSE 1 END, pr.id DESC
-    LIMIT 200");
+    LIMIT {$request_pagination['per_page']} OFFSET {$request_pagination['offset']}");
 $pending_count_result = mysqli_query($conn, "SELECT COUNT(*) AS total FROM payment_requests WHERE status = 'Pending'");
 $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
 ?>
@@ -799,6 +804,7 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                     </tbody>
                 </table>
             </div>
+            <?= adminPaginationLinks($request_pagination, 'payment-requests', 'Payment request pages') ?>
             <p class="request-help">Approve only after checking that funds have been received. A screenshot or uploaded
                 receipt alone does not prove settlement. Approved requests are recorded in Payment Records below.</p>
         </div>
@@ -814,7 +820,7 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                 </div>
             </div>
 
-            <table id="paymentTable">
+            <table id="paymentTable" data-admin-paginate data-pagination-label="Payment record pages">
                 <thead>
                     <tr>
                         <th>Customer / Member</th>
@@ -887,6 +893,7 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
 
     </main>
 
+    <script src="assets/js/admin-pagination.js"></script>
     <script>
         // Filter subscriptions by member to prevent accidental cross-member selection.
         function filterSubscriptions() {
@@ -943,12 +950,10 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                     }
                 }
 
-                if (matchesDate && matchesGeneral) {
-                    tr[i].style.display = "";
-                } else {
-                    tr[i].style.display = "none";
-                }
+                // Mark the match; pagination then shows 10 matching rows per page.
+                tr[i].dataset.match = (matchesDate && matchesGeneral) ? '1' : '0';
             }
+            window.AdminPagination?.refresh('#paymentTable', { reset: true });
         }
 
         const paymentTheme = { background: '#1e1e1e', color: '#ffffff', confirmButtonColor: '#b8860b', cancelButtonColor: '#555555' };

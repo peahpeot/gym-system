@@ -155,7 +155,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_walkin'])) {
             </div>
 
             <div class="walkin-table-wrap">
-                <table id="walkinTable">
+                <table id="walkinTable" data-admin-paginate data-pagination-label="Walk-in list pages">
                     <thead>
                     <tr>
                         <th>No.</th>
@@ -188,6 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_walkin'])) {
 
     </main>
 
+    <script src="assets/js/admin-pagination.js"></script>
     <script>
         const walkinForm = document.getElementById('walkinForm');
         let submitting = false;
@@ -250,12 +251,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_walkin'])) {
                     }
                 }
 
-                if (matchFound) {
-                    tr[i].style.display = "";
-                } else {
-                    tr[i].style.display = "none";
-                }
+                // Mark the match; pagination then shows 10 matching rows per page.
+                tr[i].dataset.match = matchFound ? '1' : '0';
             }
+            window.AdminPagination?.refresh('#walkinTable', { reset: true });
         }
     </script>
 

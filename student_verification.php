@@ -5,6 +5,7 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 require_once __DIR__ . '/connection.php';
+require_once __DIR__ . '/components/admin_pagination.php';
 
 // Only administrative accounts may review student identification.
 $uid = (int) $_SESSION['user_id'];
@@ -78,12 +79,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$countResult = mysqli_query($conn, "SELECT COUNT(*) AS total FROM student_verifications");
+$verificationPagination = adminPagination($countResult ? (int) mysqli_fetch_assoc($countResult)['total'] : 0, 'page');
 $sql = "SELECT sv.id, sv.member_id, sv.proof_filename, sv.proof_original_name, sv.status,
                sv.submitted_at, sv.reviewed_at, sv.rejection_reason,
                m.member_code, m.fullname, m.email, m.membership_category
         FROM student_verifications sv
         LEFT JOIN members m ON m.id = sv.member_id
-        ORDER BY FIELD(sv.status, 'Pending', 'Approved', 'Rejected'), sv.submitted_at DESC, sv.id DESC";
+        ORDER BY FIELD(sv.status, 'Pending', 'Approved', 'Rejected'), sv.submitted_at DESC, sv.id DESC
+        LIMIT {$verificationPagination['per_page']} OFFSET {$verificationPagination['offset']}";
 $requests = mysqli_query($conn, $sql);
 if (!$requests)
     $error = 'Unable to load applications. Check the student_verifications table.';
@@ -116,7 +120,7 @@ function h($s)
             <div class="notice"><?= h($notice) ?></div><?php endif; ?>
         <?php if ($error): ?>
             <div class="notice error"><?= h($error) ?></div><?php endif; ?>
-        <section class="card">
+        <section class="card" id="student-applications">
             <h3>Student Membership Applications</h3>
             <p class="subtext">Review student ID proof before approving discounted Student membership.</p>
             <div class="table-wrap">
@@ -178,6 +182,7 @@ function h($s)
                     </tbody>
                 </table>
             </div>
+            <?= adminPaginationLinks($verificationPagination, 'student-applications', 'Student application pages') ?>
         </section>
     </main>
     <script>

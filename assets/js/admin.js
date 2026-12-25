@@ -78,16 +78,14 @@ const revenueNotice = dashboardData.revenueNotice || '';
             const rowId = (row.getAttribute('data-id') || '').toLowerCase();
             const rowPlan = row.getAttribute('data-plan');
             const rowYear = row.getAttribute('data-year');
-            const rowText = row.innerText.toLowerCase();
+            const rowText = row.textContent.toLowerCase();
 
             const matchesSearch = rowText.includes(searchInput) || rowId.includes(searchInput);
             const matchesPlan = (planFilter === 'all' || rowPlan === planFilter);
             const matchesYear = (yearFilter === 'all' || rowYear === yearFilter);
 
-            if (matchesSearch && matchesPlan && matchesYear) {
-                row.style.display = '';
-            } else {
-                row.style.display = 'none';
-            }
+            // Mark the match; pagination then shows 10 matching rows per page.
+            row.dataset.match = (matchesSearch && matchesPlan && matchesYear) ? '1' : '0';
         });
+        window.AdminPagination?.refresh('#membersTable', { reset: true });
     }

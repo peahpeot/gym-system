@@ -209,7 +209,7 @@ if (isset($_POST['add'])) {
             </div>
 
             <div class="table-wrap">
-                <table id="memberTable">
+                <table id="memberTable" data-admin-paginate data-pagination-label="Member list pages">
                     <thead>
                         <tr>
                             <th>Member Code</th>
@@ -296,8 +296,58 @@ if (isset($_POST['add'])) {
             addSuccess: <?php echo json_encode($success, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>
         };
     </script>
+    <script src="assets/js/admin-pagination.js"></script>
+    <script>
+        // Live search across every member (all pages); pagination then shows 10 matches per page.
+        function liveSearchMembers() {
+            const keyword = document.getElementById('memberSearchInput').value.trim().toLowerCase();
+            document.querySelectorAll('#memberTable tbody tr').forEach(row => {
+                row.dataset.match = row.textContent.toLowerCase().includes(keyword) ? '1' : '0';
+            });
+            window.AdminPagination?.refresh('#memberTable', { reset: true });
+        }
+    </script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="assets/js/admin.js"></script>
+    <script>
+        // SweetAlert popups for Add/Delete Member (same theme as the other admin pages).
+        (function () {
+            const theme = { background: '#1e1e1e', color: '#fff', confirmButtonColor: '#b8860b', cancelButtonColor: '#555' };
+            async function ask(title, text, yes) {
+                if (!window.Swal) return window.confirm(title + '\n' + text);
+                return (await Swal.fire({ ...theme, title, text, icon: 'question', showCancelButton: true, confirmButtonText: yes, cancelButtonText: 'No, Cancel', allowOutsideClick: false })).isConfirmed;
+            }
+
+            // Confirm before deleting; delegated so it works for rows on every pagination page.
+            let busy = false;
+            document.addEventListener('submit', async e => {
+                const form = e.target.closest('.delete-member-form');
+                if (!form) return;
+                e.preventDefault();
+                if (busy) return;
+                const cells = form.closest('tr')?.cells;
+                const code = cells?.[0]?.textContent.trim() || '';
+                const name = cells?.[1]?.textContent.trim() || '';
+                const who = [code, name].filter(Boolean).join(' - ') || 'this member';
+                busy = true;
+                try {
+                    if (await ask('Delete Member?', 'Are you sure you want to delete ' + who + '? This action cannot be undone.', 'Yes, Delete')) {
+                        document.querySelectorAll('.delete-member-form button').forEach(b => b.disabled = true);
+                        HTMLFormElement.prototype.submit.call(form);
+                    }
+                } finally {
+                    busy = false;
+                }
+            });
+
+            // Result popups for the messages set by the server after Add/Delete.
+            const m = window.memberPageMessages || {};
+            const error = m.deleteError || m.addError;
+            const success = m.deleteSuccess || m.addSuccess;
+            if (window.Swal && (error || success)) {
+                Swal.fire({ ...theme, title: error ? 'Error' : 'Successful!', text: error || success, icon: error ? 'error' : 'success' });
+            }
+        })();
+    </script>
 
 </body>
 

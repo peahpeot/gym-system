@@ -29,6 +29,7 @@ function h($value)
 date_default_timezone_set('Asia/Kuala_Lumpur');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 require_once __DIR__ . '/subscription_status.php';
+require_once __DIR__ . '/components/admin_pagination.php';
 require_once __DIR__ . '/vendor/autoload.php';
 
 use PHPMailer\PHPMailer\PHPMailer;
@@ -248,13 +249,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exit();
 }
 
-$result = mysqli_query($conn, $eligibleSql);
-if (!$result) {
-    error_log('Reminder listing error: ' . mysqli_error($conn));
+// Totals cover every eligible member (Send All count); only 10 are listed per page.
+$rows = [];
+$unsentCount = 0;
+$reminderPagination = adminPagination(0, 'page');
+try {
+    $totals = mysqli_fetch_assoc(mysqli_query($conn,
+        "SELECT COUNT(*) AS total, COALESCE(SUM(t.reminder_id IS NULL), 0) AS unsent FROM ($eligibleSql) t"));
+    $unsentCount = (int) $totals['unsent'];
+    $reminderPagination = adminPagination((int) $totals['total'], 'page');
+    $result = mysqli_query($conn,
+        "SELECT t.* FROM ($eligibleSql) t
+         ORDER BY t.end_date ASC, t.fullname ASC, t.subscription_id ASC
+         LIMIT {$reminderPagination['per_page']} OFFSET {$reminderPagination['offset']}");
+    $rows = mysqli_fetch_all($result, MYSQLI_ASSOC);
+} catch (Throwable $e) {
+    error_log('Reminder listing error: ' . $e->getMessage());
     $error = 'Unable to load membership reminders.';
 }
-$rows = $result ? mysqli_fetch_all($result, MYSQLI_ASSOC) : [];
-$unsentCount = count(array_filter($rows, fn($row) => $row['reminder_id'] === null));
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -279,7 +291,7 @@ $unsentCount = count(array_filter($rows, fn($row) => $row['reminder_id'] === nul
             <div class="notice success"><?= h($notice) ?></div><?php endif; ?>
         <?php if ($error): ?>
             <div class="notice error"><?= h($error) ?></div><?php endif; ?>
-        <div class="card">
+        <div class="card" id="expiry-reminders">
             <h3>Membership Expiry Reminder</h3>
             <p class="description">Members whose current subscriptions have expired or will expire within 7 days. Members with pending payments or a verified upcoming plan are excluded.</p>
             <?php if (!$rows): ?>
@@ -314,6 +326,7 @@ $unsentCount = count(array_filter($rows, fn($row) => $row['reminder_id'] === nul
                         </form>
                     </div>
                 <?php endforeach; ?>
+                <?= adminPaginationLinks($reminderPagination, 'expiry-reminders', 'Expiry reminder pages') ?>
                 <form method="post" class="btn-container reminder-form">
                     <input type="hidden" name="csrf_token" value="<?= h($_SESSION['reminder_csrf']) ?>">
                     <input type="hidden" name="action" value="send_all">
