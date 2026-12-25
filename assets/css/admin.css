@@ -3412,55 +3412,84 @@ body.admin-exercise-page .form-actions .btn.cancel:focus-visible {
     align-items: center;
     gap: 6px;
 }
+/* Page buttons: rounded gold (same gradient as the sidebar buttons). */
 .admin-pagination .admin-page-btn {
-    min-width: 36px;
-    height: 36px;
-    padding: 0 12px;
+    min-width: 38px;
+    height: 38px;
+    padding: 0 13px;
     box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid rgba(201,154,36,.35);
-    border-radius: 8px;
-    background: #f8f7f3;
-    color: #171717;
+    border: 1px solid rgba(255,255,255,.13);
+    border-radius: 10px;
+    background: linear-gradient(135deg, #c49a2c 0%, #b8860b 100%);
+    color: #17130b;
     font-family: 'Urbanist', sans-serif;
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 800;
     line-height: 1;
     letter-spacing: 0;
     text-decoration: none;
     cursor: pointer;
-    box-shadow: none;
-    transition: background .2s, border-color .2s, color .2s;
+    box-shadow: 0 3px 9px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.18);
+    transition: background .2s ease, box-shadow .2s ease, transform .2s ease, color .2s ease, border-color .2s ease;
 }
-.admin-pagination .admin-page-btn:hover {
-    background: #f4ebd5;
-    border-color: #c99a24;
-    color: #76550b;
+/* Previous / Next */
+.admin-pagination .admin-page-btn.admin-page-nav {
+    padding: 0 16px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .6px;
 }
+.admin-pagination .admin-page-btn:hover:not(.is-active):not(.is-disabled):not(:disabled) {
+    background: linear-gradient(135deg, #d2ad52 0%, #c49a2c 100%);
+    color: #17130b;
+    transform: translateY(-1px);
+    box-shadow: 0 7px 16px rgba(184,134,11,.28), inset 0 1px 0 rgba(255,255,255,.22);
+}
+.admin-pagination .admin-page-btn:active:not(.is-active):not(.is-disabled):not(:disabled) {
+    transform: translateY(0);
+    box-shadow: 0 2px 6px rgba(0,0,0,.16);
+}
+/* Current page: dark button with gold text and ring. */
 .admin-pagination .admin-page-btn.is-active {
-    background: linear-gradient(135deg,#d5aa3d,#a9780b);
-    border-color: #a9780b;
-    color: #17130a;
+    background: linear-gradient(135deg, #2a2a2a 0%, #151515 100%);
+    border-color: #c99a24;
+    color: #e0b84f;
     cursor: default;
+    box-shadow: 0 0 0 2px rgba(201,154,36,.28), 0 4px 12px rgba(0,0,0,.22);
 }
+/* Disabled Previous / Next: muted, flat. */
 .admin-pagination .admin-page-btn.is-disabled,
 .admin-pagination .admin-page-btn:disabled {
-    opacity: .45;
+    background: #e4e0d6;
+    border-color: #d6d1c4;
+    color: #a29d91;
+    box-shadow: none;
     cursor: not-allowed;
-    pointer-events: none;
+    transform: none;
 }
 .admin-pagination .admin-page-btn:focus-visible {
     outline: 2px solid #e0b84f;
     outline-offset: 2px;
 }
 .admin-pagination .admin-page-ellipsis {
-    padding: 0 4px;
-    color: #77736b;
-    font-weight: 700;
+    min-width: 20px;
+    padding: 0 2px;
+    color: #8a6a1c;
+    font-weight: 800;
+    letter-spacing: 1px;
+    text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+    .admin-pagination .admin-page-btn { transition: none; }
+    .admin-pagination .admin-page-btn:hover { transform: none !important; }
 }
 @media (max-width: 600px) {
     .admin-pagination { justify-content: center; }
     .admin-pagination .admin-pagination-info { width: 100%; text-align: center; }
+    .admin-pagination .admin-pagination-controls { justify-content: center; gap: 5px; }
+    .admin-pagination .admin-page-btn { min-width: 32px; height: 32px; padding: 0 9px; border-radius: 9px; }
+    .admin-pagination .admin-page-btn.admin-page-nav { padding: 0 10px; font-size: 11px; letter-spacing: .3px; }
 }
