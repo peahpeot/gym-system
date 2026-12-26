@@ -164,6 +164,15 @@ if (isset($_POST['add'])) {
 <?php if (!empty($error)): ?>
             <div class="notice"><?php echo htmlspecialchars($error); ?></div>
         <?php endif; ?>
+        <?php if ($deleteError !== ''): ?>
+            <!-- Fallback only: shown by the script below when the SweetAlert popup is unavailable. -->
+            <div class="notice" id="memberDeleteErrorNotice" role="alert" hidden><?php echo htmlspecialchars($deleteError, ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php endif; ?>
+        <?php $successNotice = $deleteError === '' && $error === '' ? ($deleteSuccess ?: $success) : ''; ?>
+        <?php if ($successNotice !== ''): ?>
+            <!-- Fallback only: shown by the script below when the SweetAlert popup is unavailable. -->
+            <div class="notice notice-success" id="memberSuccessNotice" role="status" hidden><?php echo htmlspecialchars($successNotice, ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php endif; ?>
 
         <section class="card">
             <h3>Add Member</h3>
@@ -347,6 +356,11 @@ if (isset($_POST['add'])) {
             const success = m.deleteSuccess || m.addSuccess;
             if (window.Swal && (error || success)) {
                 Swal.fire({ ...theme, title: error ? 'Error' : 'Successful!', text: error || success, icon: error ? 'error' : 'success' });
+            } else if (error || success) {
+                // SweetAlert (CDN) did not load: show the matching notice instead.
+                // (Add Member errors already have a visible red notice.)
+                const notice = document.getElementById(m.deleteError ? 'memberDeleteErrorNotice' : (!error ? 'memberSuccessNotice' : ''));
+                if (notice) notice.hidden = false;
             }
         })();
     </script>

@@ -1015,6 +1015,14 @@ body.admin-members-page .notice {
     box-shadow: 0 5px 14px rgba(0,0,0,.10);
 }
 
+/* Fallback success notice, shown only when the SweetAlert popup cannot load. */
+body.admin-members-page .notice.notice-success {
+    border-color: #8fc49b;
+    background: #e2f1e5;
+    color: #205d32;
+}
+body.admin-members-page .notice[hidden] { display: none; }
+
 @media (max-width: 700px) {
     body.admin-members-page .main {
         padding: 25px 15px;
