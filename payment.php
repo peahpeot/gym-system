@@ -703,7 +703,6 @@ unset($_SESSION['payment_flash']);
 // Payment subscriptions of members with no online payment or plan change in progress.
 // The handler still re-checks all of this under row locks.
 $subscription_options = [];
-$payment_member_options = [];
 $option_query = mysqli_query($conn, "SELECT s.id, s.member_id, s.plan_type, s.amount,
     m.fullname, m.member_code, m.membership_category
     FROM subscriptions s
@@ -720,11 +719,6 @@ while ($option = mysqli_fetch_assoc($option_query)) {
     $option['calculated_amount'] = (float) $option['amount'];
     $option['category_label'] = $category;
     $subscription_options[] = $option;
-    $memberKey = (int) $option['member_id'];
-    if (!isset($payment_member_options[$memberKey])) {
-        $payment_member_options[$memberKey] = ['code' => $option['member_code'], 'name' => $option['fullname'], 'plans' => []];
-    }
-    $payment_member_options[$memberKey]['plans'][] = $option['plan_type'];
 }
 // Unpaid subscriptions hidden because an online payment or plan change is still open.
 $blocked_pending_count = (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total
@@ -793,24 +787,18 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
                 <input type="hidden" name="add" value="1">
                 <input type="hidden" name="csrf"
                     value="<?= htmlspecialchars($_SESSION['payment_csrf'], ENT_QUOTES, 'UTF-8') ?>">
-                <select name="member_id" id="memberSelect" onchange="filterSubscriptions()" required>
-                    <option value=""><?= $payment_member_options ? 'Select Member (unpaid subscription)' : 'No members with an unpaid subscription' ?></option>
-                    <?php foreach ($payment_member_options as $option_member_id => $option_member): ?>
-                        <option value="<?= (int) $option_member_id ?>">
-                            <?= htmlspecialchars($option_member['code'] . ' - ' . $option_member['name'] . ' (' . implode(', ', $option_member['plans']) . ')', ENT_QUOTES, 'UTF-8') ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-
-                <select name="subscription_id" id="subscriptionSelect" onchange="updateAmount()" required disabled>
-                    <option value="">Select Subscription</option>
+                <!-- One option per eligible Pending Payment subscription. Choosing a member fills in
+                     its subscription and amount; the server re-validates both on submit. -->
+                <select name="member_id" id="memberSelect" onchange="selectMemberSubscription()" aria-label="Select Member" required>
+                    <option value=""><?= $subscription_options ? 'Select Member' : 'Select Member (no unpaid subscriptions)' ?></option>
                     <?php foreach ($subscription_options as $option): ?>
-                        <option value="<?= (int) $option['id'] ?>" data-member="<?= (int) $option['member_id'] ?>"
-                            data-price="<?= number_format($option['calculated_amount'], 2, '.', '') ?>" hidden>
-                            <?= htmlspecialchars($option['member_code'] . ' - ' . $option['fullname'] . ' (' . $option['plan_type'] . ', ' . $option['category_label'] . ')') ?>
+                        <option value="<?= (int) $option['member_id'] ?>" data-subscription="<?= (int) $option['id'] ?>"
+                            data-price="<?= number_format($option['calculated_amount'], 2, '.', '') ?>">
+                            <?= htmlspecialchars($option['member_code'] . ' - ' . $option['fullname'] . ' (' . $option['plan_type'] . ')', ENT_QUOTES, 'UTF-8') ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
+                <input type="hidden" name="subscription_id" id="subscriptionId" value="">
 
                 <input type="number" id="amountInput" placeholder="Amount (RM)" step="0.01" readonly required>
                 <input type="date" id="paymentDate" value="<?= date('Y-m-d') ?>" readonly required
@@ -1078,30 +1066,18 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
 
     <script src="assets/js/admin-pagination.js"></script>
     <script>
-        // Filter subscriptions by member to prevent accidental cross-member selection.
-        function filterSubscriptions() {
-            const memberId = document.getElementById('memberSelect').value;
-            const subscriptionSelect = document.getElementById('subscriptionSelect');
-            subscriptionSelect.value = '';
-            subscriptionSelect.disabled = !memberId;
-            Array.from(subscriptionSelect.options).forEach((option, index) => {
-                if (index === 0) return;
-                const matches = option.dataset.member === memberId;
-                option.hidden = !matches;
-                option.disabled = !matches;
-            });
-            // A member normally has one unpaid subscription: pre-select it.
-            const matching = Array.from(subscriptionSelect.options).filter((option, index) => index > 0 && !option.disabled);
-            if (matching.length === 1) subscriptionSelect.value = matching[0].value;
-            updateAmount();
-        }
-
-        function updateAmount() {
-            const select = document.getElementById('subscriptionSelect');
+        // The selected member option carries its Pending Payment subscription and amount.
+        function selectMemberSubscription() {
+            const select = document.getElementById('memberSelect');
             const selected = select.options[select.selectedIndex];
-            document.getElementById('amountInput').value = selected && selected.dataset.price
+            const hasSubscription = selected && selected.dataset.subscription;
+            document.getElementById('subscriptionId').value = hasSubscription ? selected.dataset.subscription : '';
+            document.getElementById('amountInput').value = hasSubscription
                 ? Number(selected.dataset.price).toFixed(2) : '';
         }
+        // Keep the hidden subscription in step if the browser restores a previous selection.
+        selectMemberSubscription();
+        window.addEventListener('pageshow', selectMemberSubscription);
 
         // Live combined search logic
         function liveCombinedSearch() {
@@ -1156,9 +1132,9 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
                 event.preventDefault();
                 if (busy || !form.reportValidity()) return;
                 const action = form.dataset.paymentAction;
-                if (action === 'add' && (!document.getElementById('subscriptionSelect').value || !(Number(document.getElementById('amountInput').value) > 0))) {
-                    if (window.Swal) await Swal.fire({ ...paymentTheme, icon: 'error', title: 'Invalid Payment', text: 'Please select a valid subscription.' });
-                    else alert('Please select a valid subscription.');
+                if (action === 'add' && (!document.getElementById('subscriptionId').value ||!(Number(document.getElementById('amountInput').value) > 0))) {
+                    if (window.Swal) await Swal.fire({ ...paymentTheme, icon: 'error', title: 'Invalid Payment', text: 'Please select a member with an unpaid subscription.' });
+                    else alert('Please select a member with an unpaid subscription.');
                     return;
                 }
                 busy = true;
