@@ -4,6 +4,8 @@ session_start();
 include("connection.php");
 
 $error_message = "";
+// signup.php redirects here with ?status=success after the account is created.
+$registration_success = ($_GET['status'] ?? '') === 'success';
 
 if (isset($_POST['login'])) {
     $email = mysqli_real_escape_string($conn, $_POST['email'] ?? '');
@@ -146,6 +148,24 @@ if (isset($_POST['login'])) {
             text-align: left;
         }
 
+        /* Same shape as .error-box, for the registration confirmation. */
+        .success-box {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            background: rgba(40,167,69,.12);
+            border: 1px solid rgba(92,190,120,.55);
+            color: #a6e3b6;
+            padding: 12px 14px;
+            border-radius: 10px;
+            font-size: 14px;
+            line-height: 1.5;
+            margin-bottom: 20px;
+            font-weight: 600;
+            text-align: left;
+        }
+        .success-box i { margin-top: 3px; color: #6fd08c; }
+
         .input-group { margin-bottom: 18px; position: relative; }
         .input-group input {
             width: 100%;
@@ -249,6 +269,11 @@ if (isset($_POST['login'])) {
 
         <?php if (!empty($error_message)): ?>
             <div class="error-box" role="alert"><?php echo htmlspecialchars($error_message, ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php elseif ($registration_success): ?>
+            <div class="success-box" role="status">
+                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                <span>Registration successful! Your account has been created. Please log in to continue.</span>
+            </div>
         <?php endif; ?>
 
         <form action="login.php" method="POST" autocomplete="off">
@@ -288,6 +313,11 @@ if (isset($_POST['login'])) {
                 changePasswordVisibility();
             }
         });
+
+        // Show the registration message once: drop ?status=success so a reload does not repeat it.
+        if (document.querySelector('.success-box') && window.history.replaceState) {
+            window.history.replaceState(null, '', 'login.php');
+        }
     </script>
 </body>
 </html>

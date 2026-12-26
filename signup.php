@@ -515,8 +515,9 @@ if (isset($_POST['signup'])) {
                 </div>
 
                 <?php
-                if (isset($error)) {
-                    echo "<div class='error'>$error</div>";
+                // Only show the box when there is an actual error ($error is always set, empty by default).
+                if ($error !== '') {
+                    echo "<div class='error' role='alert'>" . htmlspecialchars($error, ENT_QUOTES, 'UTF-8') . "</div>";
                 }
                 ?>
         </div>
