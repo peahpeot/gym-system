@@ -699,20 +699,37 @@ $payment_flash = $_SESSION['payment_flash'] ?? '';
 unset($_SESSION['payment_flash']);
 
 // Options are prepared on the server; never trust an amount posted from the browser.
+// Only subscriptions the Add Payment handler above would accept: unpaid Pending
+// Payment subscriptions of members with no online payment or plan change in progress.
+// The handler still re-checks all of this under row locks.
 $subscription_options = [];
+$payment_member_options = [];
 $option_query = mysqli_query($conn, "SELECT s.id, s.member_id, s.plan_type, s.amount,
     m.fullname, m.member_code, m.membership_category
     FROM subscriptions s
     JOIN members m ON m.id = s.member_id
-    WHERE s.status = 'Pending Payment' AND s.start_date IS NULL AND s.end_date IS NULL
+    WHERE s.status = 'Pending Payment' AND s.start_date IS NULL AND s.end_date IS NULL AND s.amount > 0
       AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.subscription_id=s.id AND p.payment_type='Member')
+      AND NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.member_id=s.member_id AND pr.status='Pending')
+      AND NOT EXISTS (SELECT 1 FROM stripe_payments sp WHERE sp.member_id=s.member_id AND sp.status='Pending')
+      AND NOT EXISTS (SELECT 1 FROM subscription_requests sr WHERE sr.member_id=s.member_id
+                      AND sr.status IN ('Pending','Awaiting Payment','Payment Pending','Scheduled'))
     ORDER BY m.fullname, s.id DESC");
 while ($option = mysqli_fetch_assoc($option_query)) {
     $category = $option['membership_category'] === 'Student' ? 'Student' : 'General';
     $option['calculated_amount'] = (float) $option['amount'];
     $option['category_label'] = $category;
     $subscription_options[] = $option;
+    $memberKey = (int) $option['member_id'];
+    if (!isset($payment_member_options[$memberKey])) {
+        $payment_member_options[$memberKey] = ['code' => $option['member_code'], 'name' => $option['fullname'], 'plans' => []];
+    }
+    $payment_member_options[$memberKey]['plans'][] = $option['plan_type'];
 }
+// Unpaid subscriptions hidden because an online payment or plan change is still open.
+$blocked_pending_count = (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total
+    FROM subscriptions s
+    WHERE s.status = 'Pending Payment' AND s.start_date IS NULL AND s.end_date IS NULL"))['total'] - count($subscription_options);
 
 // Pending first, followed by previously reviewed requests (10 per page).
 $request_total = (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total
@@ -777,15 +794,12 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
                 <input type="hidden" name="csrf"
                     value="<?= htmlspecialchars($_SESSION['payment_csrf'], ENT_QUOTES, 'UTF-8') ?>">
                 <select name="member_id" id="memberSelect" onchange="filterSubscriptions()" required>
-                    <option value="">Select Member</option>
-                    <?php
-                    $m = mysqli_query($conn, "SELECT id, member_code, fullname, membership_category FROM members ORDER BY fullname");
-                    while ($row = mysqli_fetch_assoc($m)):
-                        ?>
-                        <option value="<?= (int) $row['id'] ?>">
-                            <?= htmlspecialchars($row['member_code'] . ' - ' . $row['fullname'] . ' (' . $row['membership_category'] . ')') ?>
+                    <option value=""><?= $payment_member_options ? 'Select Member (unpaid subscription)' : 'No members with an unpaid subscription' ?></option>
+                    <?php foreach ($payment_member_options as $option_member_id => $option_member): ?>
+                        <option value="<?= (int) $option_member_id ?>">
+                            <?= htmlspecialchars($option_member['code'] . ' - ' . $option_member['name'] . ' (' . implode(', ', $option_member['plans']) . ')', ENT_QUOTES, 'UTF-8') ?>
                         </option>
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
                 </select>
 
                 <select name="subscription_id" id="subscriptionSelect" onchange="updateAmount()" required disabled>
@@ -810,7 +824,8 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
                     <option value="E-Wallet">E-Wallet</option>
                 </select>
 
-                <p class="request-help">Record only a payment that has been received for an unpaid (Pending Payment) subscription. Recording it activates the subscription and sets its start and end dates.</p>
+                <p class="request-help">Record only a payment that has been received for an unpaid (Pending Payment) subscription. Recording it activates the subscription and sets its start and end dates.<?php if ($blocked_pending_count > 0): ?>
+                    <?= (int) $blocked_pending_count ?> unpaid subscription<?= $blocked_pending_count === 1 ? ' is' : 's are' ?> not listed because an online payment or plan change is still in progress for that member.<?php endif; ?></p>
                 <button type="submit" class="btn-submit">Add Payment</button>
             </form>
         </div>
@@ -1075,6 +1090,9 @@ $review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
                 option.hidden = !matches;
                 option.disabled = !matches;
             });
+            // A member normally has one unpaid subscription: pre-select it.
+            const matching = Array.from(subscriptionSelect.options).filter((option, index) => index > 0 && !option.disabled);
+            if (matching.length === 1) subscriptionSelect.value = matching[0].value;
             updateAmount();
         }
 
