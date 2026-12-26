@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+database
+docker-compose.yml
+Dockerfile
+# Never send database dumps or backups into the image
+*.sql
+**/*.sql
+*.sql.gz
+**/*.sql.gz
