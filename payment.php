@@ -17,6 +17,8 @@ require_once __DIR__ . '/components/admin_pagination.php';
 // Use Malaysia local date for new payments.
 date_default_timezone_set('Asia/Kuala_Lumpur');
 require_once __DIR__ . '/subscription_status.php';
+require_once __DIR__ . '/subscription_activation.php';
+require_once __DIR__ . '/stripe_payment_reviews.php';
 refreshSubscriptionStatuses($conn);
 $todaySql = date('Y-m-d');
 
@@ -135,7 +137,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_payment_reques
             $stmt = mysqli_prepare($conn, "
     SELECT
         pr.*,
-        s.member_id AS subscription_member_id
+        s.member_id AS subscription_member_id,
+        s.status AS subscription_status
     FROM payment_requests pr
     LEFT JOIN subscriptions s
         ON s.id = pr.subscription_id
@@ -242,7 +245,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_payment_reques
                 $check_stmt = mysqli_prepare($conn, "
         SELECT id
         FROM subscriptions
-        WHERE member_id = ?
+        WHERE member_id = ? AND status <> 'Cancelled'
         LIMIT 1
         FOR UPDATE
     ");
@@ -412,6 +415,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_payment_reques
 
                     mysqli_stmt_execute($link_stmt);
                     mysqli_stmt_close($link_stmt);
+                } else if (($request['subscription_status'] ?? null) === SUBSCRIPTION_PENDING_PAYMENT) {
+
+                    /* =========================================
+                       ACTIVATE ADMIN-CREATED PENDING SUBSCRIPTION
+                       Dates are set now; never treated as a renewal.
+                    ========================================= */
+                    $pending_rows = paymentRows($conn, "SELECT plan_type FROM subscriptions WHERE id=? AND member_id=? FOR UPDATE", 'ii', $sub_id, $member_id);
+                    if (!$pending_rows || $pending_rows[0]['plan_type'] !== $plan_type) {
+                        throw new RuntimeException('Receipt plan does not match the pending subscription.');
+                    }
+                    activatePendingSubscription($conn, $sub_id, $member_id, $amount, $payment_date);
                 } else {
 
                     /* =========================================
@@ -568,6 +582,76 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review_payment_reques
 }
 
 
+/* =========================================================
+   STRIPE PAYMENTS NEEDING REVIEW (refused by stripe_webhook.php)
+   Refunded / Dismiss: close the review and release the unpaid record.
+   Allow Retry: the next resend of the event from Stripe is processed.
+========================================================= */
+$review_error = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['stripe_review_action'])) {
+    if (!hash_equals($_SESSION['payment_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(403);
+        exit('Invalid security token. Refresh the page and try again.');
+    }
+    $review_id = filter_var($_POST['review_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    $review_action = (string) ($_POST['stripe_review_action'] ?? '');
+    $resolution = (string) ($_POST['resolution'] ?? '');
+    $note = trim((string) ($_POST['resolution_note'] ?? ''));
+    $inTransaction = false;
+    try {
+        if (!$review_id || !in_array($review_action, ['resolve', 'retry'], true)) {
+            throw new RuntimeException('Invalid review action.');
+        }
+        if ($review_action === 'resolve' && !in_array($resolution, ['Refunded', 'Dismissed'], true)) {
+            throw new RuntimeException('Choose Refunded or Dismissed.');
+        }
+        if ($review_action === 'resolve' && ($note === '' || mb_strlen($note) > 500)) {
+            throw new RuntimeException('Please enter a note (maximum 500 characters), e.g. the refund reference.');
+        }
+        $conn->begin_transaction();
+        $inTransaction = true;
+        // Lock order: review row, then stripe_payments row (same as the webhook).
+        $rows = paymentRows($conn, "SELECT * FROM stripe_payment_reviews WHERE id=? FOR UPDATE", 'i', $review_id);
+        $review = $rows[0] ?? null;
+        if (!$review || $review['status'] === 'Resolved') {
+            throw new RuntimeException('This review was already resolved.');
+        }
+        $reviewer_id = (int) $_SESSION['user_id'];
+        if ($review_action === 'retry') {
+            if ($review['status'] !== 'Open') throw new RuntimeException('Retry is already allowed for this payment.');
+            $stmt = $conn->prepare("UPDATE stripe_payment_reviews SET status='Retry', resolved_by=? WHERE id=? AND status='Open'");
+            $stmt->bind_param('ii', $reviewer_id, $review_id);
+            $stmt->execute();
+            $stmt->close();
+            $_SESSION['payment_flash'] = 'Retry allowed. Resend this event from the Stripe Dashboard to process the payment again.';
+        } else {
+            if (!empty($review['stripe_payment_id'])) {
+                $payment_rows = paymentRows($conn, "SELECT id, member_id, status, subscription_request_id FROM stripe_payments WHERE id=? FOR UPDATE", 'i', (int) $review['stripe_payment_id']);
+                if ($payment_rows && $payment_rows[0]['status'] === 'Paid') {
+                    throw new RuntimeException('This payment has already been processed. Refresh the page.');
+                }
+                if ($payment_rows && $payment_rows[0]['status'] === 'Pending') {
+                    markStripePaymentFailed($conn, $payment_rows[0]);
+                }
+            }
+            $stmt = $conn->prepare("UPDATE stripe_payment_reviews SET status='Resolved', resolution=?, resolution_note=?, resolved_by=?, resolved_at=NOW() WHERE id=? AND status IN ('Open','Retry')");
+            $stmt->bind_param('ssii', $resolution, $note, $reviewer_id, $review_id);
+            $stmt->execute();
+            if ($stmt->affected_rows !== 1) throw new RuntimeException('This review was already resolved.');
+            $stmt->close();
+            $_SESSION['payment_flash'] = 'Stripe payment review marked as ' . strtolower($resolution) . '.';
+        }
+        $conn->commit();
+        $inTransaction = false;
+        header('Location: payment.php#stripe-reviews');
+        exit();
+    } catch (Throwable $e) {
+        if ($inTransaction) $conn->rollback();
+        error_log('Stripe review action: ' . $e->getMessage());
+        $review_error = get_class($e) === RuntimeException::class ? $e->getMessage() : 'Unable to update the review. Please try again.';
+    }
+}
+
 // ADD PAYMENT: verify the selected subscription belongs to the selected member.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
     if (!hash_equals($_SESSION['payment_csrf'], (string) ($_POST['csrf'] ?? ''))) {
@@ -589,19 +673,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                 if (paymentRows($conn, "SELECT id FROM $table WHERE member_id=? AND status='Pending' LIMIT 1 FOR UPDATE", 'i', $member_id)) throw new RuntimeException('Pending online payment requires review.');
             }
             if (paymentRows($conn, "SELECT id FROM subscription_requests WHERE member_id=? AND status IN ('Pending','Awaiting Payment','Payment Pending','Scheduled') LIMIT 1 FOR UPDATE", 'i', $member_id)) throw new RuntimeException('Outstanding plan change.');
-            $rows = paymentRows($conn, "SELECT s.*,m.membership_category FROM subscriptions s JOIN members m ON m.id=s.member_id WHERE s.id=? AND s.member_id=? AND s.status='Active' AND s.start_date<=? AND s.end_date>=? FOR UPDATE", 'iiss', $subscription_id,$member_id,$todaySql,$todaySql);
-            if (!$rows) throw new RuntimeException('Select an active subscription belonging to this member.');
-            if (paymentRows($conn, "SELECT id FROM subscriptions WHERE member_id=? AND id<>? AND (start_date>? OR end_date>=?) LIMIT 1 FOR UPDATE", 'iiss', $member_id,$subscription_id,$todaySql,$todaySql)) throw new RuntimeException('Another current or future subscription exists.');
-            if (paymentRows($conn, "SELECT id FROM payments WHERE subscription_id=? AND payment_type='Member' LIMIT 1 FOR UPDATE", 'i', $subscription_id)) throw new RuntimeException('Payment already recorded. Use the renewal workflow for a new membership payment.');
+            $rows = paymentRows($conn, "SELECT s.* FROM subscriptions s WHERE s.id=? AND s.member_id=? AND s.status='Pending Payment' FOR UPDATE", 'ii', $subscription_id, $member_id);
+            if (!$rows) throw new RuntimeException('Select an unpaid (Pending Payment) subscription belonging to this member. It may already have been paid or cancelled.');
             $plan_type = $rows[0]['plan_type'];
             $amount = (float)$rows[0]['amount'];
             if ($amount <= 0) throw new RuntimeException('Invalid subscription amount.');
+            // Activates once only: sets start/end dates and status Active, or throws.
+            activatePendingSubscription($conn, (int) $subscription_id, (int) $member_id, $amount, $todaySql);
             $stmt = $conn->prepare("INSERT INTO payments (member_id,subscription_id,plan_type,amount,payment_date,payment_method,payment_type) VALUES (?,?,?,?,?,?,'Member')");
             $stmt->bind_param('iisdss',$member_id,$subscription_id,$plan_type,$amount,$todaySql,$method);
             $stmt->execute();
             $stmt->close();
             $conn->commit();
-            $_SESSION['payment_flash']='Payment recorded successfully.';
+            $_SESSION['payment_flash']='Payment recorded and subscription activated.';
             header('Location: payment.php?added=1'); exit();
         } catch (Throwable $e) {
             $conn->rollback();
@@ -620,7 +704,8 @@ $option_query = mysqli_query($conn, "SELECT s.id, s.member_id, s.plan_type, s.am
     m.fullname, m.member_code, m.membership_category
     FROM subscriptions s
     JOIN members m ON m.id = s.member_id
-    WHERE s.status = 'Active' AND s.start_date <= '$todaySql' AND s.end_date >= '$todaySql' AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.subscription_id=s.id AND p.payment_type='Member')
+    WHERE s.status = 'Pending Payment' AND s.start_date IS NULL AND s.end_date IS NULL
+      AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.subscription_id=s.id AND p.payment_type='Member')
     ORDER BY m.fullname, s.id DESC");
 while ($option = mysqli_fetch_assoc($option_query)) {
     $category = $option['membership_category'] === 'Student' ? 'Student' : 'General';
@@ -641,6 +726,16 @@ $request_result = mysqli_query($conn, "SELECT pr.*, m.fullname, m.member_code
     LIMIT {$request_pagination['per_page']} OFFSET {$request_pagination['offset']}");
 $pending_count_result = mysqli_query($conn, "SELECT COUNT(*) AS total FROM payment_requests WHERE status = 'Pending'");
 $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
+
+// Stripe payments refused by the webhook and still awaiting an admin decision.
+$review_total = (int) mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) AS total FROM stripe_payment_reviews WHERE status IN ('Open','Retry')"))['total'];
+$review_pagination = adminPagination($review_total, 'review_page');
+$review_result = mysqli_query($conn, "SELECT r.*, m.member_code, m.fullname
+    FROM stripe_payment_reviews r
+    LEFT JOIN members m ON m.id = r.member_id
+    WHERE r.status IN ('Open','Retry')
+    ORDER BY r.created_at DESC, r.id DESC
+    LIMIT " . (int) $review_pagination['per_page'] . " OFFSET " . (int) $review_pagination['offset']);
 ?>
 
 <!DOCTYPE html>
@@ -672,9 +767,9 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                 <p class="payment-notice" style="background:#ffe3e3;color:#9d1e1e;padding:12px;border-radius:8px;width:100%;font-weight:700;">
                     <?= htmlspecialchars($payment_error) ?>
                 </p>
-            <?php elseif ($payment_flash === 'Payment recorded successfully.'): ?>
+            <?php elseif ($payment_flash === 'Payment recorded and subscription activated.'): ?>
                 <p class="payment-notice" style="background:#d4edda;color:#155724;padding:12px;border-radius:8px;width:100%;font-weight:700;">
-                    Payment recorded successfully.
+                    Payment recorded and subscription activated.
                 </p>
             <?php endif; ?>
             <form method="POST" id="paymentForm" data-payment-action="add">
@@ -715,7 +810,7 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                     <option value="E-Wallet">E-Wallet</option>
                 </select>
 
-                <p class="request-help">Record only a received payment for an unpaid active subscription. Use the renewal workflow for subsequent payments.</p>
+                <p class="request-help">Record only a payment that has been received for an unpaid (Pending Payment) subscription. Recording it activates the subscription and sets its start and end dates.</p>
                 <button type="submit" class="btn-submit">Add Payment</button>
             </form>
         </div>
@@ -807,6 +902,79 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
             <?= adminPaginationLinks($request_pagination, 'payment-requests', 'Payment request pages') ?>
             <p class="request-help">Approve only after checking that funds have been received. A screenshot or uploaded
                 receipt alone does not prove settlement. Approved requests are recorded in Payment Records below.</p>
+        </div>
+
+        <div class="card" id="stripe-reviews">
+            <div class="list-header-wrapper">
+                <h3>Stripe Payments Needing Review</h3>
+                <span class="pending-count"><?= (int) $review_total ?> open</span>
+            </div>
+            <div class="request-table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Date</th>
+                            <th>Member</th>
+                            <th>Amount</th>
+                            <th>Reason</th>
+                            <th>Attempts</th>
+                            <th>Status</th>
+                            <th>Stripe Session</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (mysqli_num_rows($review_result) === 0): ?>
+                            <tr>
+                                <td colspan="8" style="text-align:center;color:#666;">No Stripe payments need review.</td>
+                            </tr>
+                        <?php else: ?>
+                            <?php while ($review = mysqli_fetch_assoc($review_result)): ?>
+                                <tr>
+                                    <td class="review-date"><?= htmlspecialchars(date('d-m-Y H:i', strtotime($review['created_at'])), ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><?= !empty($review['member_code'])
+                                        ? htmlspecialchars($review['member_code'] . ' - ' . $review['fullname'], ENT_QUOTES, 'UTF-8')
+                                        : 'Unknown member' ?></td>
+                                    <td class="amount-text"><?= htmlspecialchars(strtoupper((string) ($review['currency'] ?: 'myr')), ENT_QUOTES, 'UTF-8') ?>
+                                        <?= number_format((float) $review['amount'], 2) ?></td>
+                                    <td class="review-reason"><?= htmlspecialchars($review['reason'], ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><?= (int) $review['occurrences'] ?></td>
+                                    <td><span class="status-pill status-<?= $review['status'] === 'Retry' ? 'retry' : 'pending' ?>"><?= $review['status'] === 'Retry' ? 'Retry Allowed' : 'Open' ?></span></td>
+                                    <td><code class="stripe-session-id" title="<?= htmlspecialchars($review['stripe_session_id'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars(strlen($review['stripe_session_id']) > 18 ? '…' . substr($review['stripe_session_id'], -16) : $review['stripe_session_id'], ENT_QUOTES, 'UTF-8') ?></code></td>
+                                    <td>
+                                        <div class="stripe-review-actions">
+                                            <form method="POST" data-payment-action="review-resolve" class="stripe-resolve-form">
+                                                <input type="hidden" name="csrf" value="<?= htmlspecialchars($_SESSION['payment_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <input type="hidden" name="review_id" value="<?= (int) $review['id'] ?>">
+                                                <input type="hidden" name="stripe_review_action" value="resolve">
+                                                <select name="resolution" required aria-label="Resolution">
+                                                    <option value="Refunded">Refunded</option>
+                                                    <option value="Dismissed">Dismiss</option>
+                                                </select>
+                                                <input type="text" name="resolution_note" maxlength="500" required placeholder="Note / refund ref" aria-label="Resolution note">
+                                                <button class="review-btn reject" type="submit">Resolve</button>
+                                            </form>
+                                            <?php if ($review['status'] === 'Open'): ?>
+                                                <form method="POST" data-payment-action="review-retry">
+                                                    <input type="hidden" name="csrf" value="<?= htmlspecialchars($_SESSION['payment_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                                    <input type="hidden" name="review_id" value="<?= (int) $review['id'] ?>">
+                                                    <input type="hidden" name="stripe_review_action" value="retry">
+                                                    <button class="review-btn approve" type="submit">Allow Retry</button>
+                                                </form>
+                                            <?php endif; ?>
+                                        </div>
+                                    </td>
+                                </tr>
+                            <?php endwhile; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+            <?= adminPaginationLinks($review_pagination, 'stripe-reviews', 'Stripe review pages') ?>
+            <p class="request-help">These Stripe payments were charged but refused automatically (for example a plan
+                conflict or a mismatched amount), so no subscription was changed. Refund the customer in the Stripe
+                Dashboard and choose <strong>Refunded</strong>, or <strong>Dismiss</strong> if no action is needed. After
+                fixing the cause, <strong>Allow Retry</strong> and resend the event from the Stripe Dashboard.</p>
         </div>
 
         <div class="card">
@@ -960,7 +1128,9 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
         const paymentActions = {
             add: ['Add Payment?', 'Confirm that this payment has actually been received before recording it.', 'Yes, Add'],
             approve: ['Approve Payment?', 'Have you verified that the money has actually reached the gym bank account?', 'Yes, Approve'],
-            reject: ['Reject Payment?', 'Are you sure you want to reject this payment request?', 'Yes, Reject']
+            reject: ['Reject Payment?', 'Are you sure you want to reject this payment request?', 'Yes, Reject'],
+            'review-resolve': ['Resolve Review?', 'Confirm that the payment has been refunded in Stripe, or that no action is needed. The subscription will not be changed.', 'Yes, Resolve'],
+            'review-retry': ['Allow Retry?', 'Only allow this after fixing the cause. The next resend of this event from Stripe will be processed.', 'Yes, Allow']
         };
         document.querySelectorAll('form[data-payment-action]').forEach(form => {
             let busy = false;
@@ -985,7 +1155,7 @@ $pending_count = (int) mysqli_fetch_assoc($pending_count_result)['total'];
                 } finally { busy = false; }
             });
         });
-        const paymentError = <?= json_encode($payment_error ?: $approval_error, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const paymentError = <?= json_encode($payment_error ?: ($approval_error ?: $review_error),JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         const paymentFlash = <?= json_encode($payment_flash, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         if (paymentError || paymentFlash) {
             if (window.Swal) Swal.fire({ ...paymentTheme, icon: paymentError ? 'error' : 'success', title: paymentError ? 'Unable to Process' : 'Successful!', text: paymentError || paymentFlash });

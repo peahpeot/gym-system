@@ -35,6 +35,7 @@ $checkout = null;
 
 try {
     require_once __DIR__ . '/subscription_status.php';
+    require_once __DIR__ . '/subscription_activation.php';
     refreshSubscriptionStatuses($conn);
 
     $conn->begin_transaction();
@@ -63,6 +64,9 @@ try {
         $today
     )[0] ?? null;
     $subscription_id = $subscription ? (int) $subscription['id'] : null;
+    // An admin-created subscription awaiting payment takes priority: the member
+    // pays for exactly that subscription (saved plan and amount).
+    $pending_subscription = findPendingPaymentSubscription($conn, $member_id, true);
 
     $requests = checkoutRows(
         $conn,
@@ -105,7 +109,30 @@ try {
     $amount = 0.0;
     $purpose = $subscription ? 'renewal' : 'first_subscription';
 
-    if ($change_id !== null) {
+    if ($pending_subscription !== null) {
+        if ($change_id !== null) {
+            throw new RuntimeException('Please complete payment for your pending subscription first.');
+        }
+        $subscription_id = (int) $pending_subscription['id'];
+        $plan_id = (int) ($pending_subscription['plan_id'] ?? 0);
+        // Inactive plans stay payable for a subscription created before deactivation.
+        $plan_row = $plan_id > 0 ? (checkoutRows(
+            $conn,
+            'SELECT id, plan_name, duration_months FROM subscription_plans WHERE id=? LIMIT 1 FOR UPDATE',
+            'i',
+            $plan_id
+        )[0] ?? null) : null;
+        if (!$plan_row || $plan_row['plan_name'] !== $pending_subscription['plan_type']) {
+            throw new RuntimeException('Your pending subscription plan could not be verified. Please contact admin.');
+        }
+        $plan = $plan_row['plan_name'];
+        $duration_months = (int) $plan_row['duration_months'];
+        $amount = (float) $pending_subscription['amount'];
+        if ($duration_months < 1 || !is_finite($amount) || $amount <= 0) {
+            throw new RuntimeException('Your pending subscription has an invalid duration or amount. Please contact admin.');
+        }
+        $purpose = 'activate_subscription';
+    } elseif ($change_id !== null) {
         // A submitted plan-change request keeps its approved amount even if the plan is later deactivated.
         $plan_id = (int) ($request['plan_id'] ?? 0);
         if ($plan_id < 1) {

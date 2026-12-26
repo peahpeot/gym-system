@@ -235,7 +235,9 @@ if (isset($_POST['add'])) {
                                 AND p.member_id = m.id AND p.subscription_id = u.id
                                 AND p.plan_type = u.plan_type AND p.amount = r.amount AND p.payment_type = 'Member'
                                 WHERE r.member_id = m.id AND r.new_subscription_id = u.id
-                                AND r.requested_plan = u.plan_type AND r.status = 'Scheduled') AS upcoming_paid
+                                AND r.requested_plan = u.plan_type AND r.status = 'Scheduled') AS upcoming_paid,
+                            EXISTS (SELECT 1 FROM subscriptions pp WHERE pp.member_id = m.id
+                                AND pp.status = 'Pending Payment') AS has_pending_payment
                             FROM members m
                             LEFT JOIN subscriptions s ON s.id = (SELECT x.id FROM subscriptions x
                                 WHERE x.member_id = m.id AND x.start_date <= ? AND x.end_date >= x.start_date
@@ -262,7 +264,7 @@ if (isset($_POST['add'])) {
                                         class="category-badge <?php echo ($row['membership_category'] ?? 'General') === 'Student' ? 'category-student' : 'category-general'; ?>"><?php echo htmlspecialchars($row['membership_category'] ?? 'General'); ?></span>
                                 </td>
                                 <td><?= htmlspecialchars($row['current_plan'] ?? 'No Plan') ?></td>
-                                <td><span class="category-badge" style="<?= ($row['current_status'] ?? '') === 'Active' ? 'background:#e3f5e8;color:#26834b' : (($row['current_status'] ?? '') === 'Expired' ? 'background:#ffdede;color:#b02a20' : 'background:#eee;color:#555') ?>"><?= htmlspecialchars($row['current_status'] ?? ($row['upcoming_plan'] ? ($row['upcoming_paid'] ? 'Scheduled' : 'Requires review') : 'No Subscription')) ?></span></td>
+                                <td><span class="category-badge" style="<?= ($row['current_status'] ?? '') === 'Active' ? 'background:#e3f5e8;color:#26834b' : (($row['current_status'] ?? '') === 'Expired' ? 'background:#ffdede;color:#b02a20' : (!$row['current_status'] && !$row['upcoming_plan'] && $row['has_pending_payment'] ? 'background:#fdf0d2;color:#8a5a00' : 'background:#eee;color:#555')) ?>"><?= htmlspecialchars($row['current_status'] ?? ($row['upcoming_plan'] ? ($row['upcoming_paid'] ? 'Scheduled' : 'Requires review') : ($row['has_pending_payment'] ? 'Pending Payment' : 'No Subscription'))) ?></span></td>
                                 <td><?= $row['current_end'] ? htmlspecialchars(date('d M Y', strtotime($row['current_end']))) : '—' ?></td>
                                 <td><?php if ($row['upcoming_plan']): ?>
                                     <?= htmlspecialchars($row['upcoming_plan']) ?><br>

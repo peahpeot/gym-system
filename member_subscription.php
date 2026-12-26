@@ -48,7 +48,10 @@ if (!$member) {
 $member_id = (int) $member['id'];
 $member_name = $member['fullname'];
 require_once __DIR__ . '/subscription_status.php';
+require_once __DIR__ . '/subscription_activation.php';
 refreshSubscriptionStatuses($conn);
+// Subscription created by admin and awaiting payment (no dates until paid).
+$pending_payment = findPendingPaymentSubscription($conn, $member_id);
 
 // Find any upcoming subscription, including records requiring review.
 $todayDate = date('Y-m-d');
@@ -153,7 +156,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['confirm_plan_change']
         : 0.0;
     $subscription = getSubscription($conn, $member_id);
 
-    if (!$newPlanRow || $new_plan === '') {
+    if ($pending_payment) {
+        $_SESSION['plan_message'] = ['type' => 'error', 'text' => 'Please complete payment for your pending subscription first.'];
+    } elseif (!$newPlanRow || $new_plan === '') {
         $_SESSION['plan_message'] = ['type' => 'error', 'text' => 'Please select a valid active membership plan.'];
     } elseif ($upcoming) {
         $_SESSION['plan_message'] = ['type' => 'error', 'text' => 'You already have an upcoming subscription.'];
@@ -268,6 +273,24 @@ $formatted_start_date = $start_date
 $formatted_end_date = $end_date
     ? date('d M Y', strtotime($end_date))
     : '-';
+
+// No started subscription yet, but one is awaiting payment: show it as the current plan.
+if (!$subscription && $pending_payment) {
+    $status = 'Pending Payment';
+    $plan_type = $pending_payment['plan_type'];
+    $normalized_plan = trim((string) $plan_type);
+    $plan_price = (float) $pending_payment['amount'];
+    $plan_period = [
+        'Weekly' => '/Week',
+        'Monthly' => '/Month',
+        '3 Months' => '/3 Months',
+        'Yearly' => '/Year'
+    ][$normalized_plan] ?? '';
+}
+// Plan changes are unavailable until the pending subscription is paid.
+if ($pending_payment) {
+    $pending_request = true;
+}
 
 $current_page = basename($_SERVER['PHP_SELF']);
 ?>
@@ -1265,11 +1288,17 @@ $current_page = basename($_SERVER['PHP_SELF']);
             <div class="membership-content">
                 <div class="membership-info">
 
+                    <?php if ($status === 'Pending Payment'): ?>
+                        <div class="status-box" style="background:#fff3cd;color:#856404">
+                            <i class="fa-regular fa-clock"></i> Pending Payment
+                        </div>
+                    <?php else: ?>
                     <div
                         class="status-box <?= $status === 'Active' ? 'status-active' : ($status === 'Expired' ? 'status-expired' : 'status-inactive') ?>">
                         <i class="fa-solid <?= $status === 'Active' ? 'fa-circle-check' : 'fa-circle-xmark' ?>"></i>
                         <?= htmlspecialchars($status) ?>
                     </div>
+                    <?php endif; ?>
 
                     <div class="info-row">
                         <div class="info-label">
@@ -1358,7 +1387,22 @@ $current_page = basename($_SERVER['PHP_SELF']);
             <p class="change-subtitle">Choose a new plan that suits your needs.</p>
 
 
-            <?php if (!$subscription && $upcoming): ?>
+            <?php if ($pending_payment): ?>
+                <div class="notice-box">
+                    <div class="notice-icon"><i class="fa-solid fa-circle-info"></i></div>
+                    <div>
+                        <div class="notice-title">Subscription Awaiting Payment</div>
+                        <div class="notice-text">
+                            The gym has created a <strong><?= htmlspecialchars($pending_payment['plan_type']) ?></strong>
+                            subscription for you (RM<?= number_format((float) $pending_payment['amount'], 2) ?>).
+                            It will be activated once payment is confirmed, and your start and end dates are set on that day.
+                            Plan changes are available after it is active.
+                        </div>
+                    </div>
+                </div>
+                <a class="request-btn" id="payPendingBtn" style="display:block;text-align:center;text-decoration:none;margin-top:12px"
+                    href="member_payment.php"><i class="fa-solid fa-credit-card"></i> Pay Now</a>
+            <?php elseif (!$subscription && $upcoming): ?>
                 <div class="notice-box">You already have an upcoming subscription. Please contact the administrator if you
                     need assistance.</div>
             <?php elseif (!$subscription): ?>

@@ -19,6 +19,7 @@ date_default_timezone_set("Asia/Kuala_Lumpur");
 // Centralized subscription lifecycle (outside any existing transaction).
 require_once __DIR__ . '/subscription_status.php';
 require_once __DIR__ . '/components/admin_pagination.php';
+require_once __DIR__ . '/subscription_activation.php';
 refreshSubscriptionStatuses($conn);
 
 // Subscription plans are managed in subscription_plans.
@@ -248,7 +249,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
             if (!$lockedMember) throw new RuntimeException('Member not found.');
             $today = date('Y-m-d');
             $checks = [
-                ["SELECT id FROM subscriptions WHERE member_id=? AND (end_date >= ? OR start_date > ? OR end_date IS NULL OR start_date IS NULL) LIMIT 1 FOR UPDATE", 'Member already has an active or upcoming subscription, or a record requiring review.'],
+                ["SELECT id FROM subscriptions WHERE member_id=? AND status <> 'Cancelled' AND (end_date >= ? OR start_date > ? OR end_date IS NULL OR start_date IS NULL) LIMIT 1 FOR UPDATE", 'Member already has an active, upcoming or unpaid subscription, or a record requiring review.'],
                 ["SELECT id FROM subscription_requests WHERE member_id=? AND status IN ('Pending','Awaiting Payment','Payment Pending','Scheduled') LIMIT 1 FOR UPDATE", 'Member has an unfinished plan change request.'],
                 ["SELECT id FROM payment_requests WHERE member_id=? AND status='Pending' LIMIT 1 FOR UPDATE", 'Member has a pending manual payment.'],
                 ["SELECT id FROM stripe_payments WHERE member_id=? AND status='Pending' LIMIT 1 FOR UPDATE", 'Member has a pending Stripe payment. Please reconcile it first.']
@@ -263,20 +264,111 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                 if ($conflict) throw new RuntimeException($message);
             }
             $amount = memberPriceForPlan($conn, $memberId, $planRow);
-            $start = date('Y-m-d');
-            $end = subscriptionEndDate($start, (int)$planRow['duration_months']);
-            $stmt = $conn->prepare("INSERT INTO subscriptions (member_id,plan_id,plan_type,amount,start_date,end_date,status) VALUES (?,?,?,?,?,?, 'Active')");
-            $stmt->bind_param('iisdss', $memberId, $planId, $plan, $amount, $start, $end);
+            if (!is_finite($amount) || $amount <= 0) {
+                throw new InvalidArgumentException('This plan has an invalid price for the member category.');
+            }
+            // Pending Payment: no membership dates until payment is verified.
+            $stmt = $conn->prepare("INSERT INTO subscriptions (member_id,plan_id,plan_type,amount,start_date,end_date,status) VALUES (?,?,?,?,NULL,NULL,'Pending Payment')");
+            $stmt->bind_param('iisd', $memberId, $planId, $plan, $amount);
             $stmt->execute();
             $stmt->close();
             $conn->commit();
-            $_SESSION['subscription_success'] = 'Subscription added successfully.';
+            $_SESSION['subscription_success'] = 'Subscription created and awaiting payment. It will be activated once payment is confirmed.';
             header('Location: subscription.php');
             exit();
         } catch (Throwable $e) {
             $conn->rollback();
             error_log('Add subscription: ' . $e->getMessage());
             $error_message = $e instanceof mysqli_sql_exception ? 'Unable to add subscription. Please try again.' : $e->getMessage();
+        }
+    }
+}
+
+// Cancel an unpaid (Pending Payment) subscription.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_subscription'])) {
+    if (!hash_equals($_SESSION['subscription_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+        $error_message = 'Invalid request. Please refresh and try again.';
+    } else {
+        $inTransaction = false;
+        try {
+            $subscriptionId = filter_var($_POST['subscription_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if (!$subscriptionId) throw new InvalidArgumentException('Invalid subscription.');
+            $stmt = $conn->prepare('SELECT member_id FROM subscriptions WHERE id=?');
+            $stmt->bind_param('i', $subscriptionId);
+            $stmt->execute();
+            $lookup = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!$lookup) throw new RuntimeException('Subscription not found.');
+            $memberId = (int) $lookup['member_id'];
+
+            $conn->begin_transaction();
+            $inTransaction = true;
+            // Same lock order as the payment paths: member first, then subscription.
+            $stmt = $conn->prepare('SELECT id FROM members WHERE id=? FOR UPDATE');
+            $stmt->bind_param('i', $memberId);
+            $stmt->execute();
+            $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            $stmt = $conn->prepare("SELECT id FROM subscriptions WHERE id=? AND member_id=? AND status='Pending Payment' FOR UPDATE");
+            $stmt->bind_param('ii', $subscriptionId, $memberId);
+            $stmt->execute();
+            $pendingSub = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!$pendingSub) throw new RuntimeException('Only an unpaid (Pending Payment) subscription can be cancelled.');
+
+            $stmt = $conn->prepare("SELECT id FROM payment_requests WHERE member_id=? AND status='Pending' LIMIT 1 FOR UPDATE");
+            $stmt->bind_param('i', $memberId);
+            $stmt->execute();
+            $manualPending = (bool) $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if ($manualPending) throw new RuntimeException('A payment receipt from this member is awaiting review. Approve or reject it on the Payments page first.');
+
+            // Close any unpaid Stripe checkout for this subscription so it can no longer be paid.
+            $stmt = $conn->prepare("SELECT id, stripe_session_id FROM stripe_payments WHERE member_id=? AND status='Pending' FOR UPDATE");
+            $stmt->bind_param('i', $memberId);
+            $stmt->execute();
+            $stripePending = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+            if ($stripePending) {
+                try {
+                    require_once __DIR__ . '/stripe_config.php';
+                } catch (Throwable $e) {
+                    throw new RuntimeException('This member has an unresolved Stripe payment and Stripe is not configured. Cancellation is blocked.');
+                }
+                foreach ($stripePending as $row) {
+                    $session = $stripe->checkout->sessions->retrieve($row['stripe_session_id'], []);
+                    if ($session->payment_status !== 'unpaid' || $session->status === 'complete') {
+                        throw new RuntimeException('This member has a completed Stripe payment being processed. Cancellation is blocked.');
+                    }
+                    if ($session->status === 'open') {
+                        $session = $stripe->checkout->sessions->expire($session->id, []);
+                    }
+                    if ($session->status !== 'expired' || $session->payment_status !== 'unpaid') {
+                        throw new RuntimeException('An open Stripe checkout could not be closed safely. Please try again.');
+                    }
+                    $stmt = $conn->prepare("UPDATE stripe_payments SET status='Failed' WHERE id=? AND status='Pending'");
+                    $stmt->bind_param('i', $row['id']);
+                    $stmt->execute();
+                    $stmt->close();
+                }
+            }
+
+            $stmt = $conn->prepare("UPDATE subscriptions SET status='Cancelled' WHERE id=? AND member_id=? AND status='Pending Payment' AND start_date IS NULL AND end_date IS NULL");
+            $stmt->bind_param('ii', $subscriptionId, $memberId);
+            $stmt->execute();
+            $changed = $stmt->affected_rows;
+            $stmt->close();
+            if ($changed !== 1) throw new RuntimeException('Subscription status changed. Please refresh.');
+            $conn->commit();
+            $inTransaction = false;
+            $_SESSION['subscription_success'] = 'Unpaid subscription cancelled.';
+            header('Location: subscription.php#subscription-list');
+            exit();
+        } catch (Throwable $e) {
+            if ($inTransaction) $conn->rollback();
+            error_log('Cancel subscription: ' . $e->getMessage());
+            $error_message = ($e instanceof RuntimeException && !($e instanceof mysqli_sql_exception)) || $e instanceof InvalidArgumentException
+                ? $e->getMessage() : 'Unable to cancel subscription. Please try again.';
         }
     }
 }
@@ -519,16 +611,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                     <input type="number" id="amountField" placeholder="Amount (RM)" step="0.01" readonly required>
                 </div>
 
-                <div class="form-group">
-                    <label>Start Date</label>
-                    <input type="date" name="start_date" id="startDate" value="<?php echo date('Y-m-d'); ?>" readonly
-                        required>
-                </div>
-
-                <div class="form-group">
-                    <label>End Date </label>
-                    <input type="date" name="end_date" id="endDate" readonly required>
-                </div>
+                <p class="request-help subscription-pending-note">
+                    The subscription is saved as <strong>Pending Payment</strong>. Start and end dates are set
+                    automatically when payment is confirmed (cash, approved receipt or Stripe).
+                </p>
 
                 <button type="submit" class="btn-submit">
                     Add Subscription
@@ -582,7 +668,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
             </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="subscription-list">
             <div class="list-header-wrapper">
                 <h3>Subscription List</h3>
                 <div class="search-wrapper">
@@ -601,6 +687,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                         <th>Start Date</th>
                         <th>End Date</th>
                         <th>Status</th>
+                        <th>Action</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -634,18 +721,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
                             </td>
                             <td><?php echo htmlspecialchars($row['plan_type'] ?? ''); ?></td>
                             <td>RM <?php echo number_format($row['amount'], 2); ?></td>
-                            <td><?php echo $row['start_date']; ?></td>
-                            <td><?php echo $row['end_date']; ?></td>
+                            <td><?= $row['start_date'] !== null ? htmlspecialchars($row['start_date']) : '—' ?></td>
+                            <td><?= $row['end_date'] !== null ? htmlspecialchars($row['end_date']) : '—' ?></td>
                             <td>
                                 <?php
                                 if ($row['status'] == "Active") {
                                     echo "<span class='status-badge active'>Active</span>";
                                 } elseif ($row['status'] === 'Scheduled') {
                                     echo "<span class='status-badge pending'>Scheduled</span>";
+                                } elseif ($row['status'] === 'Pending Payment') {
+                                    echo "<span class='status-badge pending-payment'>Pending Payment</span>";
+                                } elseif ($row['status'] === 'Cancelled') {
+                                    echo "<span class='status-badge cancelled'>Cancelled</span>";
                                 } else {
                                     echo "<span class='status-badge expired'>" . htmlspecialchars($row['status'] ?? 'Unknown') . "</span>";
                                 }
                                 ?>
+                            </td>
+                            <td>
+                                <?php if ($row['status'] === 'Pending Payment'): ?>
+                                    <form method="POST" class="cancel-subscription-form" style="margin:0;">
+                                        <input type="hidden" name="csrf" value="<?= htmlspecialchars($_SESSION['subscription_csrf'], ENT_QUOTES, 'UTF-8') ?>">
+                                        <input type="hidden" name="cancel_subscription" value="1">
+                                        <input type="hidden" name="subscription_id" value="<?= (int) $row['id'] ?>">
+                                        <button type="submit" class="btn-cancel-subscription">Cancel</button>
+                                    </form>
+                                <?php else: ?>—<?php endif; ?>
                             </td>
                         </tr>
                     <?php } ?>
@@ -663,23 +764,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
             const planSelect = document.getElementById('planType');
             const selectedPlan = planSelect.options[planSelect.selectedIndex];
             const amount = document.getElementById('amountField');
-            const endInput = document.getElementById('endDate');
             const selectedMember = member.options[member.selectedIndex];
             const category = selectedMember?.dataset.category === 'Student' ? 'Student' : 'General';
             const price = category === 'Student' ? Number(selectedPlan?.dataset.student) : Number(selectedPlan?.dataset.general);
             amount.value = member.value && planSelect.value && Number.isFinite(price) ? price.toFixed(2) : '';
-            endInput.value = '';
-            const start = document.getElementById('startDate').value;
-            const months = Number(selectedPlan?.dataset.months || 0);
-            if (!start || !months || !Number.isInteger(months)) return;
-            // Match PHP month-end clamping.
-            const [y, m, d] = start.split('-').map(Number);
-            const lastDay = new Date(y, m + months, 0).getDate();
-            const date = new Date(y, m - 1 + months, Math.min(d, lastDay));
-            const yy = date.getFullYear();
-            const mm = String(date.getMonth() + 1).padStart(2, '0');
-            const dd = String(date.getDate()).padStart(2, '0');
-            endInput.value = `${yy}-${mm}-${dd}`;
+            // Membership dates are set when payment is confirmed, not here.
         }
 
         // Live-filter untuk subscription table rows
@@ -746,7 +835,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add'])) {
             const plan = document.getElementById('planType');
             const amount = document.getElementById('amountField').value;
             if (!member.value || !plan.value || !amount) return null;
-            return { args: ['Add Subscription?', member.options[member.selectedIndex].text.trim() + ' — ' + plan.options[plan.selectedIndex].text + ' (RM ' + amount + '). Continue?', 'Yes, Add Subscription'] };
+            return { args: ['Add Subscription?', member.options[member.selectedIndex].text.trim() + ' — ' + plan.options[plan.selectedIndex].text + ' (RM ' + amount + '). It will stay Pending Payment until payment is confirmed. Continue?', 'Yes, Add Subscription'] };
+        });
+        document.querySelectorAll('.cancel-subscription-form').forEach(form => {
+            bindConfirmation(form, () => {
+                const row = form.closest('tr');
+                const who = row ? (row.cells[0].textContent.trim() + ' - ' + row.cells[2].textContent.trim()) : 'this subscription';
+                return { args: ['Cancel Subscription?', 'Cancel the unpaid subscription for ' + who + '? The member will no longer be able to pay for it.', 'Yes, Cancel It', '#dc3545'] };
+            });
         });
         document.querySelectorAll('.request-confirm-form').forEach(form => {
             bindConfirmation(form, button => {

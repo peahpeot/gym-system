@@ -1,6 +1,7 @@
 <?php
 session_start();
 include("connection.php");
+require_once __DIR__ . '/subscription_activation.php';
 date_default_timezone_set("Asia/Kuala_Lumpur");
 
 /* =========================================================
@@ -42,6 +43,18 @@ if (
     ) {
         http_response_code(403);
         exit('Invalid plan selection request.');
+    }
+
+    // A subscription created by admin and awaiting payment must be paid as is.
+    $owner_stmt = mysqli_prepare($conn, 'SELECT id FROM members WHERE user_id=? LIMIT 1');
+    mysqli_stmt_bind_param($owner_stmt, 'i', $user_id);
+    mysqli_stmt_execute($owner_stmt);
+    $owner_row = mysqli_fetch_assoc(mysqli_stmt_get_result($owner_stmt));
+    mysqli_stmt_close($owner_stmt);
+    if ($owner_row && findPendingPaymentSubscription($conn, (int) $owner_row['id'])) {
+        unset($_SESSION['first_subscription_plan_id'], $_SESSION['first_subscription_plan']);
+        header('Location: member_payment.php');
+        exit();
     }
 
     $selected_plan_id = filter_var(
@@ -131,7 +144,7 @@ $subscription_query = mysqli_query(
     "SELECT *
      FROM subscriptions
      WHERE member_id = '$member_id'
-     AND status <> 'Scheduled' AND (start_date IS NULL OR start_date <= CURDATE())
+     AND status NOT IN ('Scheduled','Pending Payment','Cancelled') AND (start_date IS NULL OR start_date <= CURDATE())
      ORDER BY CASE WHEN end_date >= CURDATE() THEN 0 ELSE 1 END, end_date DESC, id DESC
      LIMIT 1"
 );
@@ -167,8 +180,24 @@ $membership_fee = 0.00;
 $subscription = null;
 $current_plan_id = null;
 $current_plan_duration = null;
+$pending_subscription = findPendingPaymentSubscription($conn, $member_id);
 
-if ($subscription_query && mysqli_num_rows($subscription_query) > 0) {
+if ($pending_subscription) {
+    // ADMIN-CREATED SUBSCRIPTION AWAITING PAYMENT: pay the saved plan and amount.
+    $subscription = $pending_subscription;
+    $current_plan = $pending_subscription['plan_type'];
+    $current_plan_id = !empty($pending_subscription['plan_id']) ? (int) $pending_subscription['plan_id'] : null;
+    $membership_fee = (float) $pending_subscription['amount'];
+    if ($current_plan_id) {
+        $duration_stmt = mysqli_prepare($conn, 'SELECT duration_months FROM subscription_plans WHERE id=? LIMIT 1');
+        mysqli_stmt_bind_param($duration_stmt, 'i', $current_plan_id);
+        mysqli_stmt_execute($duration_stmt);
+        $duration_row = mysqli_fetch_assoc(mysqli_stmt_get_result($duration_stmt));
+        mysqli_stmt_close($duration_stmt);
+        $current_plan_duration = $duration_row ? (int) $duration_row['duration_months'] : null;
+    }
+    unset($_SESSION['first_subscription_plan_id'], $_SESSION['first_subscription_plan']);
+} elseif ($subscription_query && mysqli_num_rows($subscription_query) > 0) {
     // EXISTING MEMBER: use the current subscription.
     $subscription = mysqli_fetch_assoc($subscription_query);
     $current_plan = $subscription['plan_type'] ?: 'No Subscription';
@@ -238,7 +267,7 @@ if ($is_change) {
     if (!$subscription || $original_plan !== $change_request['current_plan'])
         $change_blocked = true;
 }
-$payment_purpose = $is_change ? 'Change Plan' : ($subscription ? 'Renewal' : 'New Subscription');
+$payment_purpose = $is_change ? 'Change Plan' : ($pending_subscription ? 'Subscription Activation' : ($subscription ? 'Renewal' : 'New Subscription'));
 // Integration guard: enable only after BOTH admin payment and Stripe handlers are updated.
 $change_integration_ready = false;
 $integration_blocked = $is_change && !$change_integration_ready;
@@ -324,6 +353,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_manual_payment
                         mysqli_stmt_close($check);
                         if ($duplicate)
                             throw new RuntimeException('Pending payment exists');
+                        if ($pending_subscription) {
+                            // Re-check under lock: admin may have cancelled it meanwhile.
+                            $pending_lock = mysqli_prepare($conn, "SELECT plan_type, amount FROM subscriptions WHERE id=? AND member_id=? AND status='Pending Payment' FOR UPDATE");
+                            mysqli_stmt_bind_param($pending_lock, 'ii', $sub_id, $member_id);
+                            mysqli_stmt_execute($pending_lock);
+                            $pending_now = mysqli_fetch_assoc(mysqli_stmt_get_result($pending_lock));
+                            mysqli_stmt_close($pending_lock);
+                            if (!$pending_now || $pending_now['plan_type'] !== $plan || abs((float) $pending_now['amount'] - $amount) > 0.001)
+                                throw new RuntimeException('Pending subscription changed');
+                        }
                         if ($is_change) {
                             $update = mysqli_prepare($conn, "UPDATE subscription_requests SET status='Payment Pending' WHERE id=? AND member_id=? AND status='Awaiting Payment' AND requested_plan=? AND amount=?");
                             mysqli_stmt_bind_param($update, 'iisd', $change_id, $member_id, $plan, $amount);
@@ -1611,6 +1650,14 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                     <?php if ($change_blocked && !$integration_blocked): ?>
                         <p style="margin-top:8px">Payment is unavailable while your plan change is being processed.</p>
                     <?php endif; ?>
+                </div>
+            <?php endif; ?>
+            <?php if ($pending_subscription): ?>
+                <div style="padding:15px;background:#fff3d6;border-radius:10px;margin-bottom:20px">
+                    <strong>Subscription Awaiting Payment</strong>
+                    <p style="margin-top:8px">The gym has created a <?= htmlspecialchars($pending_subscription['plan_type']) ?>
+                        subscription for you. It will be activated once your payment is confirmed. Your membership
+                        start and end dates are set on the day the payment is confirmed.</p>
                 </div>
             <?php endif; ?>
             <!-- SELECTED PLAN -->
