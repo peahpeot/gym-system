@@ -1838,13 +1838,12 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                     </div>
                 </div>
                 <div id="bankInfo" hidden class="demo-payment-panel">
-                    <div class="demo-warning">DEMO ONLY</div>
                     <p class="demo-description">Bank transfer details for demonstration purposes only.</p>
                     <div class="demo-bank-card">
                         <div class="demo-bank-brand"><span class="demo-bank-symbol">UPG</span><span><strong>UPG</strong><small> DEMO BANK</small></span></div>
                         <div class="demo-bank-details">
-                            <div><span>Account Name</span><strong>Unique Plus Gym (DEMO)</strong></div>
-                            <div><span>Account Number</span><strong class="demo-account-number">0000 0000 0000</strong></div>
+                            <div><span>Account Name</span><strong>Unique Plus Gym</strong></div>
+                            <div><span>Account Number</span><strong class="demo-account-number">1234 5678 9101</strong></div>
                         </div>
                     </div>
                 </div>
