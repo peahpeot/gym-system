@@ -1143,6 +1143,22 @@ $pending_requests = mysqli_stmt_get_result($pending_stmt);
             color: #777777;
         }
 
+        .receipt-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 7px;
+            color: #8a6508;
+            font-size: 13px;
+            font-weight: 700;
+            text-decoration: none;
+            border-bottom: 1px solid rgba(184, 134, 11, .45);
+        }
+
+        .receipt-link:hover {
+            color: #b8860b;
+        }
+
         .payment-history-right {
             text-align: right;
         }
@@ -2001,6 +2017,12 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                                     ?>
 
                                 </p>
+
+                                <?php if (($payment['payment_type'] ?? '') === 'Member'): ?>
+                                    <a class="receipt-link" href="payment_receipt.php?id=<?= (int) $payment['id'] ?>">
+                                        <i class="fa-solid fa-receipt"></i> View Receipt
+                                    </a>
+                                <?php endif; ?>
 
 
                             </div>
