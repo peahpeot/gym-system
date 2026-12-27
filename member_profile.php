@@ -22,8 +22,13 @@ date_default_timezone_set('Asia/Kuala_Lumpur');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 if (empty($_SESSION['member_profile_csrf']))
     $_SESSION['member_profile_csrf'] = bin2hex(random_bytes(32));
+// Each section has its own messages so a notice appears only where the action happened:
+// member_profile_flash / $error_message -> Personal Information,
+// member_student_flash / $student_error_message -> Student Membership Verification.
 $success_message = $_SESSION['member_profile_flash'] ?? '';
-unset($_SESSION['member_profile_flash']);
+$student_success_message = $_SESSION['member_student_flash'] ?? '';
+unset($_SESSION['member_profile_flash'], $_SESSION['member_student_flash']);
+$student_error_message = '';
 function profileInput($key)
 {
     return is_string($_POST[$key] ?? null) ? trim($_POST[$key]) : '';
@@ -65,15 +70,15 @@ function latestStudentApplication(mysqli $conn, int $member_id): ?array
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['apply_student'])) {
     $token = profileInput('student_csrf');
     if (!hash_equals($_SESSION['student_application_csrf'], $token)) {
-        $error_message = 'Invalid request. Please refresh the page and try again.';
+        $student_error_message = 'Invalid request. Please refresh the page and try again.';
     } elseif (($member['membership_category'] ?? 'General') === 'Student') {
-        $error_message = 'Your Student membership has already been approved.';
+        $student_error_message = 'Your Student membership has already been approved.';
     } else {
         $latest = latestStudentApplication($conn, $member_id);
         if ($latest && $latest['status'] === 'Pending') {
-            $error_message = 'You already have a pending Student verification request.';
+            $student_error_message = 'You already have a pending Student verification request.';
         } elseif (!isset($_FILES['student_proof']) || $_FILES['student_proof']['error'] !== UPLOAD_ERR_OK) {
-            $error_message = 'Please upload a valid Student ID image or PDF (maximum 5 MB).';
+            $student_error_message = 'Please upload a valid Student ID image or PDF (maximum 5 MB).';
         } else {
             $upload = $_FILES['student_proof'];
             $max_size = 5 * 1024 * 1024;
@@ -88,7 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['apply_student'])) {
                 : false;
 
             if ($upload['size'] <= 0 || $upload['size'] > $max_size || !isset($allowed_mimes[$mime])) {
-                $error_message = 'Only JPG, PNG, WEBP or PDF files up to 5 MB are allowed.';
+                $student_error_message = 'Only JPG, PNG, WEBP or PDF files up to 5 MB are allowed.';
             } else {
                 // Same protected directory used by view_student_proof.php.
                 // Docker sets PRIVATE_UPLOADS_DIR to the mounted volume (/private_uploads).
@@ -96,12 +101,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['apply_student'])) {
                 $base = getenv('PRIVATE_UPLOADS_DIR') ?: dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'private_uploads';
                 $directory = $base . DIRECTORY_SEPARATOR . 'student_ids';
                 if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
-                    $error_message = 'Unable to prepare the private upload directory.';
+                    $student_error_message = 'Unable to prepare the private upload directory.';
                 } else {
                     $random_name = bin2hex(random_bytes(20)) . '.' . $allowed_mimes[$mime];
                     $destination = $directory . DIRECTORY_SEPARATOR . $random_name;
                     if (!move_uploaded_file($upload['tmp_name'], $destination)) {
-                        $error_message = 'Unable to save your Student ID. Please try again.';
+                        $student_error_message = 'Unable to save your Student ID. Please try again.';
                     } else {
                         $original_name = substr(basename((string) $upload['name']), 0, 255);
                         try {
@@ -112,12 +117,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['apply_student'])) {
                             }
                             $stmt->close();
                             $_SESSION['student_application_csrf'] = bin2hex(random_bytes(32));
-                            $_SESSION['member_profile_flash'] = 'Your Student verification request has been submitted. Please wait for admin approval.';
+                            $_SESSION['member_student_flash'] = 'Your Student verification request has been submitted. Please wait for admin approval.';
                             header('Location: member_profile.php');
                             exit();
                         } catch (Throwable $e) {
                             @unlink($destination);
-                            $error_message = 'Unable to submit your request. Please try again.';
+                            $student_error_message = 'Unable to submit your request. Please try again.';
                         }
                     }
                 }
@@ -1328,6 +1333,10 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                 <strong><?= htmlspecialchars($membership_category) ?></strong>
             </p>
 
+            <?php if ($student_success_message !== ''): ?>
+                <div class="notice notice-success"><?= htmlspecialchars($student_success_message) ?></div>
+            <?php endif; ?>
+
             <?php if ($membership_category === 'Student'): ?>
                 <div class="student-status approved">Approved - Student Member</div>
                 <p class="student-note">Your student status is verified. You are eligible for Student membership pricing.
@@ -1350,11 +1359,8 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                     <p class="student-note">Apply for Student membership pricing by uploading a clear Student ID. Approval is
                         required before Student pricing becomes available.</p>
                 <?php endif; ?>
-                <?php if ($error_message !== ''): ?>
-                    <div class="notice notice-error"><?= htmlspecialchars($error_message) ?></div>
-                <?php endif; ?>
-                <?php if ($success_message !== ''): ?>
-                    <div class="notice notice-success"><?= htmlspecialchars($success_message) ?></div>
+                <?php if ($student_error_message !== ''): ?>
+                    <div class="notice notice-error"><?= htmlspecialchars($student_error_message) ?></div>
                 <?php endif; ?>
                 <form id="studentForm" class="student-upload" action="member_profile.php" method="POST"
                     enctype="multipart/form-data">
@@ -1511,8 +1517,8 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
             } finally { busy = false; }
         }));
         window.addEventListener('pageshow', () => { busy = false; document.querySelectorAll('#profileForm button[type=submit],#studentForm button[type=submit]').forEach(b => b.disabled = false); });
-        const error = <?= json_encode($error_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
-        const success = <?= json_encode($success_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const error = <?= json_encode($error_message ?: $student_error_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const success = <?= json_encode($success_message ?: $student_success_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         if (error || success) popup({ icon: error ? 'error' : 'success', title: error ? 'Unable to Proceed' : 'Success!', text: error || success });
     </script>
     <script src="assets/js/member.js"></script>
