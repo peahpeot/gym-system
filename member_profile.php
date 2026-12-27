@@ -24,11 +24,14 @@ if (empty($_SESSION['member_profile_csrf']))
     $_SESSION['member_profile_csrf'] = bin2hex(random_bytes(32));
 // Each section has its own messages so a notice appears only where the action happened:
 // member_profile_flash / $error_message -> Personal Information,
-// member_student_flash / $student_error_message -> Student Membership Verification.
+// member_student_flash / $student_error_message -> Student Membership Verification,
+// member_password_flash / $password_error_message -> Change Password.
 $success_message = $_SESSION['member_profile_flash'] ?? '';
 $student_success_message = $_SESSION['member_student_flash'] ?? '';
-unset($_SESSION['member_profile_flash'], $_SESSION['member_student_flash']);
+$password_success_message = $_SESSION['member_password_flash'] ?? '';
+unset($_SESSION['member_profile_flash'], $_SESSION['member_student_flash'], $_SESSION['member_password_flash']);
 $student_error_message = '';
+$password_error_message = '';
 function profileInput($key)
 {
     return is_string($_POST[$key] ?? null) ? trim($_POST[$key]) : '';
@@ -256,6 +259,76 @@ if (
                 $error_message = "Unable to save your profile. Please try again.";
                 $edit_mode = true;
             }
+        }
+    }
+}
+
+/* CHANGE PASSWORD */
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
+    // Raw values: passwords are never trimmed.
+    $current_password = is_string($_POST['current_password'] ?? null) ? $_POST['current_password'] : '';
+    $new_password = is_string($_POST['new_password'] ?? null) ? $_POST['new_password'] : '';
+    $confirm_password = is_string($_POST['confirm_password'] ?? null) ? $_POST['confirm_password'] : '';
+    // Slow down guessing of the current password: 5 wrong attempts lock the form for 15 minutes.
+    $locked_until = (int) ($_SESSION['password_change_locked_until'] ?? 0);
+
+    if (!hash_equals($_SESSION['member_profile_csrf'], profileInput('password_csrf'))) {
+        $password_error_message = 'Invalid request. Please refresh the page.';
+    } elseif ($locked_until > time()) {
+        $password_error_message = 'Too many incorrect attempts. Please try again in ' . (int) ceil(($locked_until - time()) / 60) . ' minute(s).';
+    } elseif ($current_password === '' || $new_password === '' || $confirm_password === '') {
+        $password_error_message = 'Please fill in all password fields.';
+    } elseif (strlen($new_password) < 8) {
+        $password_error_message = 'New password must contain at least 8 characters.';
+    } elseif (strlen($new_password) > 72) {
+        $password_error_message = 'New password must not exceed 72 characters.';
+    } elseif ($new_password !== $confirm_password) {
+        $password_error_message = 'New password and confirmation do not match.';
+    } else {
+        try {
+            $conn->begin_transaction();
+            $stmt = $conn->prepare("SELECT password FROM users WHERE id = ? AND role = 'member' LIMIT 1 FOR UPDATE");
+            $stmt->bind_param('i', $user_id);
+            $stmt->execute();
+            $account = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            $stored_password = (string) ($account['password'] ?? '');
+            // Same check as login.php: hashed passwords, or legacy plaintext ones.
+            $current_valid = $stored_password !== '' && (password_get_info($stored_password)['algo'] !== null
+                ? password_verify($current_password, $stored_password)
+                : hash_equals($stored_password, $current_password));
+
+            if (!$account || !$current_valid) {
+                $conn->rollback();
+                $failed = (int) ($_SESSION['password_change_failures'] ?? 0) + 1;
+                if ($failed >= 5) {
+                    $_SESSION['password_change_locked_until'] = time() + 15 * 60;
+                    $failed = 0;
+                }
+                $_SESSION['password_change_failures'] = $failed;
+                $password_error_message = 'Current password is incorrect.';
+            } elseif (hash_equals($current_password, $new_password)) {
+                $conn->rollback();
+                $password_error_message = 'New password must be different from your current password.';
+            } else {
+                $new_hash = password_hash($new_password, PASSWORD_DEFAULT);
+                $stmt = $conn->prepare("UPDATE users SET password = ? WHERE id = ? AND role = 'member'");
+                $stmt->bind_param('si', $new_hash, $user_id);
+                $stmt->execute();
+                $stmt->close();
+                $conn->commit();
+
+                unset($_SESSION['password_change_failures'], $_SESSION['password_change_locked_until']);
+                session_regenerate_id(true);
+                $_SESSION['member_profile_csrf'] = bin2hex(random_bytes(32));
+                $_SESSION['member_password_flash'] = 'Your password has been changed successfully.';
+                header('Location: member_profile.php#change-password');
+                exit();
+            }
+        } catch (Throwable $e) {
+            try { $conn->rollback(); } catch (Throwable $ignored) {}
+            error_log('Change password: ' . $e->getMessage());
+            $password_error_message = 'Unable to change your password. Please try again.';
         }
     }
 }
@@ -1080,6 +1153,19 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
     border:1px solid rgba(255,225,145,.35);
 }
 .student-upload button:hover { filter:brightness(1.08); }
+
+/* CHANGE PASSWORD */
+.password-grid { grid-template-columns:repeat(3, 1fr); }
+.password-field { position:relative; }
+.password-field .info-input { padding-right:46px; }
+.toggle-password {
+    position:absolute; right:6px; top:50%; transform:translateY(-50%);
+    width:36px; height:36px; border:0; border-radius:8px;
+    background:transparent; color:#665b43; cursor:pointer; font-size:15px;
+}
+.toggle-password:hover, .toggle-password:focus-visible { color:var(--gold-hover); outline:none; background:rgba(201,154,36,.12); }
+.password-hint { color:#665b43; font-size:14px; margin:16px 0 18px; }
+@media(max-width:900px) { .password-grid { grid-template-columns:1fr; } }
 </style>
 
     <link rel="stylesheet" href="assets/css/member.css">
@@ -1374,6 +1460,56 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
             <?php endif; ?>
         </section>
 
+        <!-- CHANGE PASSWORD -->
+        <section class="info-card" id="change-password">
+            <div class="card-title">
+                <i class="fa-solid fa-key"></i>
+                <h2>Change Password</h2>
+            </div>
+
+            <?php if ($password_success_message !== ''): ?>
+                <div class="notice notice-success"><?= htmlspecialchars($password_success_message) ?></div>
+            <?php endif; ?>
+            <?php if ($password_error_message !== ''): ?>
+                <div class="notice notice-error"><?= htmlspecialchars($password_error_message) ?></div>
+            <?php endif; ?>
+
+            <form id="passwordForm" class="password-form" method="POST" action="member_profile.php#change-password" autocomplete="off">
+                <input type="hidden" name="password_csrf" value="<?= htmlspecialchars($_SESSION['member_profile_csrf']) ?>">
+                <input type="hidden" name="change_password" value="1">
+                <div class="info-grid password-grid">
+                    <div class="info-item">
+                        <label for="current_password">Current Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="current_password" type="password" name="current_password" autocomplete="current-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                    <div class="info-item">
+                        <label for="new_password">New Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="new_password" type="password" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                    <div class="info-item">
+                        <label for="confirm_password">Confirm New Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <p class="password-hint">Use at least 8 characters. You will use the new password the next time you log in.</p>
+                <div class="edit-actions" style="margin-bottom:0;">
+                    <button type="submit" class="profile-action save-button">
+                        <i class="fa-solid fa-key"></i>
+                        Change Password
+                    </button>
+                </div>
+            </form>
+        </section>
+
         <!-- =========================
          ACCOUNT
     ========================= -->
@@ -1509,6 +1645,21 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
             if (!f || f.size <= 0 || f.size > 5 * 1024 * 1024 || !/\.(jpe?g|png|webp|pdf)$/i.test(f.name)) return 'Upload a JPG, PNG, WEBP or PDF file up to 5 MB.';
             return '';
         }, 'Apply Student Membership?', 'Submit your Student ID for admin verification?', 'Yes, Submit');
+        const passwordForm = document.getElementById('passwordForm');
+        setup(passwordForm, () => {
+            const f = passwordForm.elements;
+            if (!f.current_password.value || !f.new_password.value || !f.confirm_password.value) return 'Please fill in all password fields.';
+            if (f.new_password.value.length < 8) return 'New password must contain at least 8 characters.';
+            if (f.new_password.value !== f.confirm_password.value) return 'New password and confirmation do not match.';
+            if (f.new_password.value === f.current_password.value) return 'New password must be different from your current password.';
+            return '';
+        }, 'Change Password?', 'Update your account password?', 'Yes, Change');
+        document.querySelectorAll('.toggle-password').forEach(btn => btn.addEventListener('click', () => {
+            const input = btn.previousElementSibling, show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            btn.firstElementChild.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+            btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        }));
         document.querySelectorAll('.cancel-button,.logout-btn').forEach(a => a.addEventListener('click', async e => {
             e.preventDefault(); if (busy) return; busy = true;
             try {
@@ -1516,9 +1667,9 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                 if ((!logout && snapshot() === initial) || await confirmAction(logout ? 'Logout?' : 'Discard Changes?', logout ? 'Sign out of your account?' : 'Unsaved changes will be lost.', logout ? 'Yes, Logout' : 'Yes, Discard')) location.href = a.href;
             } finally { busy = false; }
         }));
-        window.addEventListener('pageshow', () => { busy = false; document.querySelectorAll('#profileForm button[type=submit],#studentForm button[type=submit]').forEach(b => b.disabled = false); });
-        const error = <?= json_encode($error_message ?: $student_error_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
-        const success = <?= json_encode($success_message ?: $student_success_message, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        window.addEventListener('pageshow', () => { busy = false; document.querySelectorAll('#profileForm button[type=submit],#studentForm button[type=submit],#passwordForm button[type=submit]').forEach(b => b.disabled = false); });
+        const error = <?= json_encode($error_message ?: ($student_error_message ?: $password_error_message), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const success = <?= json_encode($success_message ?: ($student_success_message ?: $password_success_message), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         if (error || success) popup({ icon: error ? 'error' : 'success', title: error ? 'Unable to Proceed' : 'Success!', text: error || success });
     </script>
     <script src="assets/js/member.js"></script>

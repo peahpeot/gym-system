@@ -21,7 +21,10 @@ $_SESSION['members_csrf'] ??= bin2hex(random_bytes(32));
 $csrf = $_SESSION['members_csrf'];
 
 // DELETE MEMBER (POST only)
+// A member can be deleted only when nothing else refers to them. Their own login account
+// (role 'member', not shared with another member) is deleted together with them.
 if (isset($_POST['delete_member'])) {
+    $inTransaction = false;
     try {
         if (!hash_equals($csrf, (string) ($_POST['csrf'] ?? ''))) {
             throw new RuntimeException('Invalid request. Please refresh the page.');
@@ -29,17 +32,17 @@ if (isset($_POST['delete_member'])) {
         $id = filter_var($_POST['delete_member'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!$id)
             throw new RuntimeException('Invalid member ID.');
-        // Preserve linked login accounts and historical records.
-        $stmt = $conn->prepare('SELECT user_id FROM members WHERE id = ?');
+        $conn->begin_transaction();
+        $inTransaction = true;
+        $stmt = $conn->prepare('SELECT user_id FROM members WHERE id = ? FOR UPDATE');
         $stmt->bind_param('i', $id);
         $stmt->execute();
         $member = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (!$member)
             throw new RuntimeException('Member not found.');
-        if (!empty($member['user_id']))
-            throw new RuntimeException('This member has a linked login account and cannot be deleted here.');
-        foreach (['subscriptions', 'payments', 'attendance', 'payment_requests', 'stripe_payments', 'subscription_requests', 'reminders', 'student_verifications', 'equipment_reports'] as $table) {
+        // Keep historical records: any related row blocks the deletion.
+        foreach (['subscriptions', 'payments', 'attendance', 'payment_requests', 'stripe_payments', 'stripe_payment_reviews', 'subscription_requests', 'reminders', 'student_verifications', 'equipment_reports'] as $table) {
             $stmt = $conn->prepare("SELECT 1 FROM `$table` WHERE member_id = ? LIMIT 1");
             $stmt->bind_param('i', $id);
             $stmt->execute();
@@ -47,16 +50,41 @@ if (isset($_POST['delete_member'])) {
             $exists = $stmt->num_rows > 0;
             $stmt->close();
             if ($exists)
-                throw new RuntimeException('This member has related records and cannot be deleted.');
+                throw new RuntimeException('This member has subscriptions, payments or other related records and cannot be deleted.');
         }
-        $stmt = $conn->prepare('DELETE FROM members WHERE id = ? AND user_id IS NULL');
+        $userId = (int) ($member['user_id'] ?? 0);
+        if ($userId > 0) {
+            // Only a member's own account may go: never an admin/owner account or one shared by another member row.
+            $stmt = $conn->prepare("SELECT role, (SELECT COUNT(*) FROM members WHERE user_id = ? AND id <> ?) AS other_members FROM users WHERE id = ? FOR UPDATE");
+            $stmt->bind_param('iii', $userId, $id, $userId);
+            $stmt->execute();
+            $account = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if ($account && (strtolower(trim((string) $account['role'])) !== 'member' || (int) $account['other_members'] > 0))
+                throw new RuntimeException('This member is linked to a login account that cannot be deleted here.');
+        }
+        $stmt = $conn->prepare('DELETE FROM members WHERE id = ?');
         $stmt->bind_param('i', $id);
         $stmt->execute();
         if ($stmt->affected_rows !== 1)
             throw new RuntimeException('Member could not be deleted.');
         $stmt->close();
-        $_SESSION['member_delete_success'] = 'Member deleted successfully.';
+        $deletedAccount = false;
+        if ($userId > 0) {
+            $stmt = $conn->prepare("DELETE FROM users WHERE id = ? AND role = 'member'");
+            $stmt->bind_param('i', $userId);
+            $stmt->execute();
+            $deletedAccount = $stmt->affected_rows === 1;
+            $stmt->close();
+        }
+        $conn->commit();
+        $inTransaction = false;
+        $_SESSION['member_delete_success'] = $deletedAccount
+            ? 'Member and their login account deleted successfully.'
+            : 'Member deleted successfully.';
     } catch (Throwable $e) {
+        if ($inTransaction)
+            $conn->rollback();
         error_log('Delete member: ' . $e->getMessage());
         $_SESSION['member_delete_error'] = get_class($e) === RuntimeException::class ? $e->getMessage() : 'Unable to delete member. Please try again.';
     }
@@ -68,6 +96,8 @@ $deleteSuccess = $_SESSION['member_delete_success'] ?? '';
 unset($_SESSION['member_delete_error'], $_SESSION['member_delete_success']);
 
 // ADD MEMBER
+// New members log in with their email and this password, then change it in My Profile.
+const DEFAULT_MEMBER_PASSWORD = 'abc123';
 $error = '';
 $success = $_SESSION['member_add_success'] ?? '';
 unset($_SESSION['member_add_success']);
@@ -110,8 +140,16 @@ if (isset($_POST['add'])) {
                 }
             }
             if ($error === '') {
-                $stmt = $conn->prepare("INSERT INTO members (fullname, nric, gender, phone, email, membership_category) VALUES (?, ?, ?, ?, ?, 'General')");
-                $stmt->bind_param('sssss', $name, $nric, $gender, $phone, $email);
+                // Create the member's login account (same as signup.php) with the default password, stored hashed.
+                $defaultPasswordHash = password_hash(DEFAULT_MEMBER_PASSWORD, PASSWORD_DEFAULT);
+                $stmt = $conn->prepare("INSERT INTO users (fullname, email, nric, phone, gender, password, role) VALUES (?, ?, ?, ?, ?, ?, 'member')");
+                $stmt->bind_param('ssssss', $name, $email, $nric, $phone, $gender, $defaultPasswordHash);
+                $stmt->execute();
+                $userId = $conn->insert_id;
+                $stmt->close();
+
+                $stmt = $conn->prepare("INSERT INTO members (user_id, fullname, nric, gender, phone, email, membership_category) VALUES (?, ?, ?, ?, ?, ?, 'General')");
+                $stmt->bind_param('isssss', $userId, $name, $nric, $gender, $phone, $email);
                 $stmt->execute();
                 $memberId = $conn->insert_id;
                 $stmt->close();
@@ -122,7 +160,7 @@ if (isset($_POST['add'])) {
                 $stmt->close();
                 $conn->commit();
                 $inTransaction = false;
-                $_SESSION['member_add_success'] = 'Member added successfully.';
+                $_SESSION['member_add_success'] = 'Member added successfully. A login account was created with the default password ' . DEFAULT_MEMBER_PASSWORD . '.';
                 header('Location: members.php');
                 exit();
             }
@@ -177,7 +215,8 @@ if (isset($_POST['add'])) {
         <section class="card">
             <h3>Add Member</h3>
             <p style="margin-top:-8px; color:#555; font-size:14px;">New members are registered as General. Student
-                pricing is available only after admin verification and approval.</p>
+                pricing is available only after admin verification and approval. A login account is created automatically:
+                the member signs in with their email and the default password <strong>abc123</strong>, then changes it in My Profile.</p>
 
             <form method="POST" class="member-form" id="addMemberForm">
                 <input type="hidden" name="csrf" value="<?php echo htmlspecialchars($csrf); ?>">
@@ -341,7 +380,7 @@ if (isset($_POST['add'])) {
                 const who = [code, name].filter(Boolean).join(' - ') || 'this member';
                 busy = true;
                 try {
-                    if (await ask('Delete Member?', 'Are you sure you want to delete ' + who + '? This action cannot be undone.', 'Yes, Delete')) {
+                    if (await ask('Delete Member?', 'Are you sure you want to delete ' + who + ' and their login account? This action cannot be undone.', 'Yes, Delete')) {
                         document.querySelectorAll('.delete-member-form button').forEach(b => b.disabled = true);
                         HTMLFormElement.prototype.submit.call(form);
                     }
