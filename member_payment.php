@@ -1549,6 +1549,8 @@ body {
 .history-title h2, .latest-header h2, .account-card h2 {
     color:#171717;
 }
+/* "Payment History" sits on the dark page background: keep it readable. */
+.history-header h2 { color:#FFFFFF; }
 .info-item, .info-row, .payment-row { border-color:var(--line); }
 .info-label, .info-item label, .payment-label { color:#665b43; }
 .info-value, .payment-value { color:#171717; }
