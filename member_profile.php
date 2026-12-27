@@ -1163,7 +1163,43 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
     display:flex; align-items:center; justify-content:center; font-size:16px;
 }
 .password-title h3 { font-size:19px; font-weight:800; color:#171717; }
-.password-grid { grid-template-columns:repeat(3, 1fr); }
+.password-row { display:flex; align-items:center; justify-content:space-between; gap:20px; }
+.password-row p { color:#665b43; font-size:15px; line-height:1.5; }
+.password-row .profile-action { white-space:nowrap; }
+
+/* RESET PASSWORD MODAL */
+.password-modal {
+    position:fixed; inset:0; z-index:1000;
+    display:flex; align-items:center; justify-content:center;
+    padding:20px;
+    background:rgba(0,0,0,.65); backdrop-filter:blur(3px);
+}
+.password-modal[hidden] { display:none; }
+.password-dialog {
+    position:relative; width:100%; max-width:520px; max-height:calc(100vh - 40px); overflow-y:auto;
+    padding:28px 28px 26px 32px;
+    background:linear-gradient(145deg,var(--surface-light) 0%,var(--surface) 100%);
+    color:#171717;
+    border:1px solid rgba(201,154,36,.35); border-radius:14px;
+    box-shadow:0 24px 60px rgba(0,0,0,.45);
+}
+.password-dialog::before {
+    content:""; position:absolute; left:0; top:0; bottom:0; width:4px;
+    background:linear-gradient(180deg,var(--gold-soft),var(--gold-hover));
+}
+.password-dialog .password-title { margin-bottom:8px; padding-right:40px; }
+.password-dialog .password-intro { color:#665b43; font-size:14px; margin-bottom:20px; }
+.password-close {
+    position:absolute; top:16px; right:16px;
+    width:36px; height:36px; border:0; border-radius:9px;
+    background:transparent; color:#665b43; font-size:18px; cursor:pointer;
+}
+.password-close:hover, .password-close:focus-visible { background:rgba(201,154,36,.14); color:#171717; outline:none; }
+.password-fields { display:grid; gap:14px; }
+.password-fields .info-item { min-height:0; padding:16px 18px; }
+.password-actions { display:flex; justify-content:flex-end; gap:12px; flex-wrap:wrap; }
+.modal-cancel { background:#292929; color:#ffffff; border-color:#444444; }
+body.modal-open { overflow:hidden; }
 .password-field { position:relative; }
 .password-field .info-input { padding-right:46px; }
 .toggle-password {
@@ -1173,7 +1209,13 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
 }
 .toggle-password:hover, .toggle-password:focus-visible { color:var(--gold-hover); outline:none; background:rgba(201,154,36,.12); }
 .password-hint { color:#665b43; font-size:14px; margin:16px 0 18px; }
-@media(max-width:900px) { .password-grid { grid-template-columns:1fr; } }
+@media(max-width:700px) {
+    .password-row { flex-direction:column; align-items:flex-start; }
+    .password-row .profile-action { width:100%; }
+    .password-modal { padding:12px; align-items:flex-end; }
+    .password-dialog { max-height:calc(100vh - 24px); padding:22px 18px 20px 22px; }
+    .password-actions .profile-action { flex:1 1 100%; }
+}
 </style>
 
     <link rel="stylesheet" href="assets/css/member.css">
@@ -1423,44 +1465,15 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                 <?php if ($password_success_message !== ''): ?>
                     <div class="notice notice-success"><?= htmlspecialchars($password_success_message) ?></div>
                 <?php endif; ?>
-                <?php if ($password_error_message !== ''): ?>
-                    <div class="notice notice-error"><?= htmlspecialchars($password_error_message) ?></div>
-                <?php endif; ?>
 
-                <form id="passwordForm" class="password-form" method="POST" action="member_profile.php#change-password" autocomplete="off">
-                    <input type="hidden" name="password_csrf" value="<?= htmlspecialchars($_SESSION['member_profile_csrf']) ?>">
-                    <input type="hidden" name="change_password" value="1">
-                    <div class="info-grid password-grid">
-                        <div class="info-item">
-                            <label for="current_password">Current Password *</label>
-                            <div class="password-field">
-                                <input class="info-input" id="current_password" type="password" name="current_password" autocomplete="current-password" required>
-                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                            </div>
-                        </div>
-                        <div class="info-item">
-                            <label for="new_password">New Password *</label>
-                            <div class="password-field">
-                                <input class="info-input" id="new_password" type="password" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
-                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                            </div>
-                        </div>
-                        <div class="info-item">
-                            <label for="confirm_password">Confirm New Password *</label>
-                            <div class="password-field">
-                                <input class="info-input" id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
-                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                            </div>
-                        </div>
-                    </div>
-                    <p class="password-hint">Use at least 8 characters. You will use the new password the next time you log in.</p>
-                    <div class="edit-actions" style="margin-bottom:0;">
-                        <button type="submit" class="profile-action save-button">
-                            <i class="fa-solid fa-key"></i>
-                            Change Password
-                        </button>
-                    </div>
-                </form>
+                <div class="password-row">
+                    <p>Update the password you use to log in to your member account.</p>
+                    <button type="button" class="profile-action save-button" id="openPasswordModal"
+                        aria-haspopup="dialog" aria-controls="passwordModal">
+                        <i class="fa-solid fa-key"></i>
+                        Reset Password
+                    </button>
+                </div>
             </div>
 
         </div>
@@ -1569,6 +1582,60 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
     </main>
 
 
+    <!-- RESET PASSWORD MODAL: opened by the Reset Password button; reopened by the server when a
+         password change fails, so the error is shown next to the fields. -->
+    <div class="password-modal" id="passwordModal" <?= $password_error_message === '' ? 'hidden' : '' ?>>
+        <div class="password-dialog" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+            <button type="button" class="password-close" id="closePasswordModal" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+            <div class="password-title">
+                <i class="fa-solid fa-key"></i>
+                <h3 id="passwordModalTitle">Reset Password</h3>
+            </div>
+            <p class="password-intro">Enter your current password, then choose a new one.</p>
+
+            <?php if ($password_error_message !== ''): ?>
+                <div class="notice notice-error" role="alert"><?= htmlspecialchars($password_error_message) ?></div>
+            <?php endif; ?>
+
+            <form id="passwordForm" class="password-form" method="POST" action="member_profile.php#change-password" autocomplete="off">
+                <input type="hidden" name="password_csrf" value="<?= htmlspecialchars($_SESSION['member_profile_csrf']) ?>">
+                <input type="hidden" name="change_password" value="1">
+                <div class="password-fields">
+                    <div class="info-item">
+                        <label for="current_password">Current Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="current_password" type="password" name="current_password" autocomplete="current-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                    <div class="info-item">
+                        <label for="new_password">New Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="new_password" type="password" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                    <div class="info-item">
+                        <label for="confirm_password">Confirm New Password *</label>
+                        <div class="password-field">
+                            <input class="info-input" id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <p class="password-hint">Use at least 8 characters. You will use the new password the next time you log in.</p>
+                <div class="password-actions">
+                    <button type="button" class="profile-action modal-cancel" id="cancelPasswordModal">Cancel</button>
+                    <button type="submit" class="profile-action save-button">
+                        <i class="fa-solid fa-paper-plane"></i>
+                        Submit
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+
     <!-- =========================
      QR BUTTON
 ========================= -->
@@ -1662,6 +1729,42 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
             if (f.new_password.value === f.current_password.value) return 'New password must be different from your current password.';
             return '';
         }, 'Change Password?', 'Update your account password?', 'Yes, Change');
+        // Reset Password modal
+        const passwordModal = document.getElementById('passwordModal');
+        const openPasswordButton = document.getElementById('openPasswordModal');
+        function openPasswordModal() {
+            passwordModal.hidden = false;
+            document.body.classList.add('modal-open');
+            setTimeout(() => passwordForm.elements.current_password.focus(), 30);
+        }
+        function closePasswordModal() {
+            if (busy) return;
+            passwordModal.hidden = true;
+            document.body.classList.remove('modal-open');
+            passwordForm.reset();
+            passwordModal.querySelectorAll('.toggle-password').forEach(b => {
+                b.previousElementSibling.type = 'password';
+                b.firstElementChild.className = 'fa-solid fa-eye';
+                b.setAttribute('aria-label', 'Show password');
+            });
+            passwordModal.querySelector('.notice-error')?.remove();
+            openPasswordButton.focus();
+        }
+        openPasswordButton.addEventListener('click', openPasswordModal);
+        document.getElementById('closePasswordModal').addEventListener('click', closePasswordModal);
+        document.getElementById('cancelPasswordModal').addEventListener('click', closePasswordModal);
+        passwordModal.addEventListener('click', e => { if (e.target === passwordModal) closePasswordModal(); });
+        document.addEventListener('keydown', e => {
+            if (passwordModal.hidden) return;
+            if (e.key === 'Escape' && !document.querySelector('.swal2-container')) { e.preventDefault(); closePasswordModal(); }
+            if (e.key === 'Tab') { // keep keyboard focus inside the dialog
+                const items = [...passwordModal.querySelectorAll('button, input:not([type=hidden])')].filter(el => !el.disabled);
+                const first = items[0], last = items[items.length - 1];
+                if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+                else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+            }
+        });
+        if (!passwordModal.hidden) openPasswordModal(); // the server reopened it with an error
         document.querySelectorAll('.toggle-password').forEach(btn => btn.addEventListener('click', () => {
             const input = btn.previousElementSibling, show = input.type === 'password';
             input.type = show ? 'text' : 'password';
@@ -1676,7 +1779,7 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
             } finally { busy = false; }
         }));
         window.addEventListener('pageshow', () => { busy = false; document.querySelectorAll('#profileForm button[type=submit],#studentForm button[type=submit],#passwordForm button[type=submit]').forEach(b => b.disabled = false); });
-        const error = <?= json_encode($error_message ?: ($student_error_message ?: $password_error_message), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const error = <?= json_encode($error_message ?: $student_error_message, /* password errors are shown inside the reopened modal */JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         const success = <?= json_encode($success_message ?: ($student_success_message ?: $password_success_message), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         if (error || success) popup({ icon: error ? 'error' : 'success', title: error ? 'Unable to Proceed' : 'Success!', text: error || success });
     </script>
