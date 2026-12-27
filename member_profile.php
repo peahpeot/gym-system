@@ -1154,7 +1154,15 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
 }
 .student-upload button:hover { filter:brightness(1.08); }
 
-/* CHANGE PASSWORD */
+/* CHANGE PASSWORD (sub-section of the Personal Information card) */
+.password-section { margin-top:30px; padding-top:26px; border-top:1px solid var(--line); scroll-margin-top:90px; }
+.password-title { display:flex; align-items:center; gap:12px; margin-bottom:20px; }
+.password-title i {
+    width:36px; height:36px; border-radius:10px;
+    background:rgba(201,145,0,.13); color:#c99100;
+    display:flex; align-items:center; justify-content:center; font-size:16px;
+}
+.password-title h3 { font-size:19px; font-weight:800; color:#171717; }
 .password-grid { grid-template-columns:repeat(3, 1fr); }
 .password-field { position:relative; }
 .password-field .info-input { padding-right:46px; }
@@ -1405,6 +1413,56 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
 
             <?php endif; ?>
 
+            <!-- CHANGE PASSWORD (part of Personal Information; its own form and messages) -->
+            <div class="password-section" id="change-password">
+                <div class="password-title">
+                    <i class="fa-solid fa-key"></i>
+                    <h3>Change Password</h3>
+                </div>
+
+                <?php if ($password_success_message !== ''): ?>
+                    <div class="notice notice-success"><?= htmlspecialchars($password_success_message) ?></div>
+                <?php endif; ?>
+                <?php if ($password_error_message !== ''): ?>
+                    <div class="notice notice-error"><?= htmlspecialchars($password_error_message) ?></div>
+                <?php endif; ?>
+
+                <form id="passwordForm" class="password-form" method="POST" action="member_profile.php#change-password" autocomplete="off">
+                    <input type="hidden" name="password_csrf" value="<?= htmlspecialchars($_SESSION['member_profile_csrf']) ?>">
+                    <input type="hidden" name="change_password" value="1">
+                    <div class="info-grid password-grid">
+                        <div class="info-item">
+                            <label for="current_password">Current Password *</label>
+                            <div class="password-field">
+                                <input class="info-input" id="current_password" type="password" name="current_password" autocomplete="current-password" required>
+                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                            </div>
+                        </div>
+                        <div class="info-item">
+                            <label for="new_password">New Password *</label>
+                            <div class="password-field">
+                                <input class="info-input" id="new_password" type="password" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                            </div>
+                        </div>
+                        <div class="info-item">
+                            <label for="confirm_password">Confirm New Password *</label>
+                            <div class="password-field">
+                                <input class="info-input" id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                                <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="password-hint">Use at least 8 characters. You will use the new password the next time you log in.</p>
+                    <div class="edit-actions" style="margin-bottom:0;">
+                        <button type="submit" class="profile-action save-button">
+                            <i class="fa-solid fa-key"></i>
+                            Change Password
+                        </button>
+                    </div>
+                </form>
+            </div>
+
         </div>
 
 
@@ -1458,56 +1516,6 @@ table tbody td { background:#f5f3ee; color:#171717; border-bottom:1px solid var(
                             class="fa-solid fa-paper-plane"></i> Apply Student Membership</button>
                 </form>
             <?php endif; ?>
-        </section>
-
-        <!-- CHANGE PASSWORD -->
-        <section class="info-card" id="change-password">
-            <div class="card-title">
-                <i class="fa-solid fa-key"></i>
-                <h2>Change Password</h2>
-            </div>
-
-            <?php if ($password_success_message !== ''): ?>
-                <div class="notice notice-success"><?= htmlspecialchars($password_success_message) ?></div>
-            <?php endif; ?>
-            <?php if ($password_error_message !== ''): ?>
-                <div class="notice notice-error"><?= htmlspecialchars($password_error_message) ?></div>
-            <?php endif; ?>
-
-            <form id="passwordForm" class="password-form" method="POST" action="member_profile.php#change-password" autocomplete="off">
-                <input type="hidden" name="password_csrf" value="<?= htmlspecialchars($_SESSION['member_profile_csrf']) ?>">
-                <input type="hidden" name="change_password" value="1">
-                <div class="info-grid password-grid">
-                    <div class="info-item">
-                        <label for="current_password">Current Password *</label>
-                        <div class="password-field">
-                            <input class="info-input" id="current_password" type="password" name="current_password" autocomplete="current-password" required>
-                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                        </div>
-                    </div>
-                    <div class="info-item">
-                        <label for="new_password">New Password *</label>
-                        <div class="password-field">
-                            <input class="info-input" id="new_password" type="password" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
-                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                        </div>
-                    </div>
-                    <div class="info-item">
-                        <label for="confirm_password">Confirm New Password *</label>
-                        <div class="password-field">
-                            <input class="info-input" id="confirm_password" type="password" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
-                            <button type="button" class="toggle-password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
-                        </div>
-                    </div>
-                </div>
-                <p class="password-hint">Use at least 8 characters. You will use the new password the next time you log in.</p>
-                <div class="edit-actions" style="margin-bottom:0;">
-                    <button type="submit" class="profile-action save-button">
-                        <i class="fa-solid fa-key"></i>
-                        Change Password
-                    </button>
-                </div>
-            </form>
         </section>
 
         <!-- =========================
