@@ -2571,6 +2571,18 @@ body.admin-exercise-page .field input[readonly] {
     background: #efede7;
     color: #777168;
 }
+/* Equipment code: generated automatically, display only (same look as the Exercise code field). */
+body.admin-equipment-page .form-group input[readonly] {
+    background: #efede7;
+    color: #777168;
+    cursor: not-allowed;
+}
+body.admin-equipment-page .eq-code-hint {
+    display: block;
+    margin-top: 6px;
+    color: #777168;
+    font-size: 12px;
+}
 body.admin-exercise-page .field input[type="file"] {
     padding: 9px 12px;
     font-size: 13px;

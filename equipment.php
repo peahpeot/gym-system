@@ -29,6 +29,23 @@ function eqdate($v)
         throw new DomainException('Invalid maintenance date.');
     return $v;
 }
+// Next equipment code, same logic and format as generateExerciseCode() in exercise.php:
+// highest existing EQ<number> + 1, padded to 3 digits (EQ001, EQ002, ...).
+// $lock = true inside the add transaction: FOR UPDATE makes a concurrent add wait, so two adds cannot get the same code.
+function generateEquipmentCode(mysqli $conn, bool $lock = false): string
+{
+    $result = $conn->query(
+        "SELECT equipment_code FROM equipment
+         WHERE equipment_code REGEXP '^EQ[0-9]+$'
+         ORDER BY CAST(SUBSTRING(equipment_code, 3) AS UNSIGNED) DESC
+         LIMIT 1" . ($lock ? ' FOR UPDATE' : '')
+    );
+    $number = 1;
+    if ($result && ($row = $result->fetch_assoc())) {
+        $number = (int) substr($row['equipment_code'], 2) + 1;
+    }
+    return 'EQ' . str_pad((string) $number, 3, '0', STR_PAD_LEFT);
+}
 function eqremove($dir, $name)
 {
     if ($name && basename($name) === $name && is_file($dir . $name)) {
@@ -84,26 +101,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute();
                 $message = 'Equipment deleted successfully.';
             } else {
-                $code = trim((string) ($_POST['equipment_code'] ?? ''));
+                // The code is never taken from the form: generated on add, kept unchanged on update.
                 $name = trim((string) ($_POST['equipment_name'] ?? ''));
                 $location = trim((string) ($_POST['location'] ?? ''));
                 $category = (string) ($_POST['category'] ?? '');
                 $status = (string) ($_POST['status'] ?? '');
                 $description = trim((string) ($_POST['description'] ?? ''));
-                if ($code === '' || $name === '' || $location === '')
-                    throw new DomainException('Equipment code, name and location are required.');
+                if ($name === '' || $location === '')
+                    throw new DomainException('Equipment name and location are required.');
                 if (!in_array($category, ['Cardio', 'Strength', 'Free Weight', 'Flexibility', 'Other'], true) || !in_array($status, ['Available', 'Under Maintenance', 'Damaged'], true))
                     throw new DomainException('Invalid category or status.');
                 $last = eqdate((string) ($_POST['last_maintenance'] ?? ''));
                 $next = eqdate((string) ($_POST['next_maintenance'] ?? ''));
                 if ($last && $next && $next < $last)
                     throw new DomainException('Next maintenance cannot be before last maintenance.');
-                $exclude = $action === 'add' ? 0 : $id;
-                $stmt = $conn->prepare('SELECT id FROM equipment WHERE equipment_code=? AND id<>? LIMIT 1');
-                $stmt->bind_param('si', $code, $exclude);
-                $stmt->execute();
-                if ($stmt->get_result()->fetch_assoc())
-                    throw new DomainException('Equipment code already exists.');
+                if ($action === 'add') {
+                    $code = generateEquipmentCode($conn, true);
+                    // Defensive: the UNIQUE index on equipment_code also rejects a duplicate.
+                    $stmt = $conn->prepare('SELECT id FROM equipment WHERE equipment_code=? LIMIT 1');
+                    $stmt->bind_param('s', $code);
+                    $stmt->execute();
+                    if ($stmt->get_result()->fetch_assoc())
+                        throw new DomainException('Unable to generate a unique equipment code. Please try again.');
+                }
                 $image = $old_image;
                 if (isset($_FILES['image']) && $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE) {
                     $f = $_FILES['image'];
@@ -124,10 +144,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($action === 'add') {
                     $stmt = $conn->prepare('INSERT INTO equipment (equipment_code,equipment_name,category,location,status,image,description,last_maintenance,next_maintenance) VALUES (?,?,?,?,?,?,?,?,?)');
                     $stmt->bind_param('sssssssss', $code, $name, $category, $location, $status, $image, $description, $last, $next);
-                    $message = 'Equipment added successfully.';
+                    $message = 'Equipment added successfully with code ' . $code . '.';
                 } else {
-                    $stmt = $conn->prepare('UPDATE equipment SET equipment_code=?,equipment_name=?,category=?,location=?,status=?,image=?,description=?,last_maintenance=?,next_maintenance=? WHERE id=?');
-                    $stmt->bind_param('sssssssssi', $code, $name, $category, $location, $status, $image, $description, $last, $next, $id);
+                    $stmt = $conn->prepare('UPDATE equipment SET equipment_name=?,category=?,location=?,status=?,image=?,description=?,last_maintenance=?,next_maintenance=? WHERE id=?');
+                    $stmt->bind_param('ssssssssi', $name, $category, $location, $status, $image, $description, $last, $next, $id);
                     $message = 'Equipment updated successfully.';
                 }
                 $stmt->execute();
@@ -273,17 +293,15 @@ try {
 
                     <div class="form-group">
 
-                        <label>
+                        <label for="equipment_code_display">
                             Equipment Code
                         </label>
 
-                        <input type="text" name="equipment_code" placeholder="Example: EQ001" value="<?php
-                        echo $edit_data
-                            ? htmlspecialchars(
-                                $edit_data['equipment_code']
-                            )
-                            : '';
-                        ?>" required>
+                        <!-- Display only (no name attribute, never submitted): the code is generated by the server on add
+                             and cannot be changed on edit. -->
+                        <input type="text" id="equipment_code_display" value="<?= eh($edit_data ? $edit_data['equipment_code'] : generateEquipmentCode($conn)) ?>"
+                            readonly aria-describedby="equipment_code_hint">
+                        <small id="equipment_code_hint" class="eq-code-hint"><?= $edit_data ? 'Equipment codes cannot be changed.' : 'Generated automatically when you save.' ?></small>
 
                     </div>
 
@@ -996,11 +1014,11 @@ try {
             e.preventDefault(); if (busy) return;
             const a = form.elements.eq_action.value;
             if (a === 'add' || a === 'update') {
-                for (const key of ['equipment_code', 'equipment_name', 'location']) if (!form.elements[key].value.trim()) { warn('Please complete all required fields.'); return; }
+                for (const key of ['equipment_name', 'location']) if (!form.elements[key].value.trim()) { warn('Please complete all required fields.'); return; }
                 const f = form.elements.image.files[0]; if (f && (f.size > 5 * 1024 * 1024 || !/\.(jpg|jpeg|png|webp)$/i.test(f.name))) { warn('Select a JPG, JPEG, PNG or WEBP image up to 5 MB.'); return; }
                 const l = form.elements.last_maintenance.value, n = form.elements.next_maintenance.value; if (l && n && n < l) { warn('Next maintenance cannot be before last maintenance.'); return; }
             }
-            const labels = { add: ['Add Equipment?', 'Save this new equipment?', 'Yes, Add'], update: ['Update?', 'Save these changes?', 'Yes, Update'], delete: ['Delete Equipment?', 'This will permanently delete the equipment if it has no damage report history.', 'Yes, Delete'], report: ['Update Status?', 'Change report status to ' + (form.elements.report_status?.value || '') + '?', 'Yes, Update'] };
+            const labels = { add: ['Add Equipment?', 'Save this new equipment? Its code will be generated automatically.', 'Yes, Add'], update: ['Update?', 'Save these changes?', 'Yes, Update'], delete: ['Delete Equipment?', 'This will permanently delete the equipment if it has no damage report history.', 'Yes, Delete'], report: ['Update Status?', 'Change report status to ' + (form.elements.report_status?.value || '') + '?', 'Yes, Update'] };
             busy = true; try { if (await ask(...labels[a])) { document.querySelectorAll('.eq-confirm button').forEach(b => b.disabled = true); HTMLFormElement.prototype.submit.call(form); return; } } finally { busy = false; }
         }));
         const cancel = document.querySelector('.btn-cancel'); if (cancel) cancel.addEventListener('click', async e => { e.preventDefault(); if (await ask('Cancel?', 'Unsaved changes will be lost.', 'Yes, Cancel')) location.href = cancel.href; });
